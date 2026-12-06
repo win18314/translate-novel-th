@@ -52,11 +52,22 @@ Determine the following from the user's message:
 - **output_format**: `epub` (default), `pdf`, or `both`. Ask only if the user's words do not say; a request for a PDF alone means `pdf`.
 - **cover**: optional cover image for the EPUB's cover (JPEG, PNG, WebP or GIF), the thumbnail a reader app shows. A source EPUB's own cover page stays in the book as its first picture page either way, but it is not set as the EPUB cover, so ask the user for the cover image if they want a thumbnail.
 - **export_name**: optional filename stem for the finished EPUB and PDF
-- **custom_instructions**: anything else the user wants, such as a house style or a list of names they already use
+- **user_terms**: names and terms the user already uses, given in chat or as a file in any layout (a list, a table, a CSV, a previous volume's `glossary.json`)
+- **previous_volume**: the temp directory or the `glossary.json` and `characters.md` of an earlier volume of the same series, when this volume continues one
+- **official_thai_edition**: whether the series has an official Thai edition whose spellings the user wants followed, and where to see them
+- **confirm_glossary**: `yes` (default) or `no`. With `yes`, Step 3.7 shows the glossary and character sheet and waits for the user's approval before anything is translated. Set `no` only when the user says not to ask.
+- **custom_instructions**: anything else the user wants, such as a house style
 
 The target language is always Thai (`th`).
 
 If the file path is not provided, ask the user.
+
+Names are the hardest thing to fix after translation, so settle them first.
+Unless the user's message already answers them, ask in one message before
+Step 2: whether they have names or a glossary of their own (`user_terms`),
+whether this volume continues one translated before (`previous_volume`), and
+whether there is an official Thai edition to follow
+(`official_thai_edition`). An answer of none is fine; go on without them.
 
 This skill requires a runtime that can spawn sub-agents from it (Step 4). If yours cannot, tell the user that this skill needs a runtime that can launch sub-agents, and stop. Do not fall back to translating the chunks yourself in this context, one after another or otherwise: a whole book in one context drifts and gets truncated.
 
@@ -174,10 +185,19 @@ the whole run: every sub-agent gets the same ones.
 
 A separate sub-agent translates each chunk with a fresh context. Without shared state, the same name can drift across chunks. The glossary makes every sub-agent see the same canonical Thai for the terms that appear in its chunk.
 
-If `<temp_dir>/glossary.json` already exists, skip the rebuild — re-running the skill must not overwrite a hand-edited glossary. Rebuild it only when the user asks: follow the steps below, and the new file replaces the old one.
+If `<temp_dir>/glossary.json` already exists from an earlier run on this volume, skip the rebuild — re-running the skill must not overwrite a hand-edited glossary. Rebuild it only when the user asks: follow the steps below, and the new file replaces the old one.
 
 Otherwise:
 
+0. **Start from what the user gave.** If `previous_volume` was given, copy its
+   `glossary.json` and `characters.md` into the temp dir with your file tools
+   first; the steps below then only add this volume's new terms to that
+   glossary and new characters to that sheet, and change nothing already in
+   them. Read `user_terms` with your file tools if it is a file, in whatever
+   layout it has. The user's terms are settled: put each in the glossary with
+   their Thai exactly as given and `confidence` `high`, and when they gave only
+   a Thai name, find its source form in the chunks. Spellings of an
+   `official_thai_edition` the user follows are settled the same way.
 1. **Sample chunks**: read `chunk0001.md`, the last chunk, and 3 evenly-spaced middle chunks. If `chunk_count < 5`, sample all of them.
 2. **Extract terms**: characters, places, organizations, races, monsters, skills, spells, items, titles and ranks, and coined words of the setting. Leave out ordinary vocabulary and honorific suffixes (rule 9 handles those).
 3. **Choose the Thai** for each term:
@@ -185,7 +205,7 @@ Otherwise:
    - Keep the source's name order: family name first for Japanese names written that way.
    - Make the family name and the given name separate terms when the text uses them on their own. Do not make one an alias of the full name: an alias is translated as its term's `target`, so a given name listed as an alias would be written out as the full name every time. Use `aliases` only for other spellings of the very same form.
    - Skills, spells and in-world English loanwords take the form Thai readers of the genre expect (สกิล, เลเวล, กิลด์); established fantasy titles take their usual Thai (魔王 จอมมาร, 勇者 ผู้กล้า).
-   - If the series has an official Thai edition and the user follows it, its spellings win.
+   - The user's terms and the official Thai edition's spellings from item 0 win over your choice; do not change them.
 4. **Write `glossary.json`** in the temp dir with your file-writing tool, matching this v2 schema:
 
    ```json
@@ -228,8 +248,10 @@ sentence-final particles that Japanese and English do not spell out. A
 sub-agent that sees one chunk cannot know that a character always says ข้า,
 so write those decisions down once and give them to every sub-agent.
 
-If `<temp_dir>/characters.md` already exists, keep it: the user may have
-edited it. Otherwise write it with your file-writing tool from the chunks you
+If `<temp_dir>/characters.md` already exists from an earlier run on this
+volume, keep it: the user may have edited it. If it came from
+`previous_volume`, keep every line and add only this volume's new characters.
+Otherwise write it with your file-writing tool from the chunks you
 sampled in Step 3.5, reading more where a main character's speech is unclear.
 List the main and recurring characters only (at most about 25), one list item
 each, in this form:
@@ -251,7 +273,33 @@ a change applies to chunks translated after it. If the user changes how a
 character speaks after chunks are done, those chunks need re-translating (see
 Step 9).
 
-### 3.7. Plan Selective Re-translation
+### 3.7. Confirm Names and Voices With the User
+
+Skip this step when `confirm_glossary` is `no`, or when chunks of this temp
+directory were translated in an earlier run and the user has not asked to
+review the names again. Otherwise translate nothing until the user approves:
+every chunk inherits these decisions, and fixing a name afterwards means
+translating again every chunk it appears in.
+
+Show the user, in one message:
+
+1. The glossary as a table with the columns source, Thai, category and
+   confidence, and a column that marks the terms the user gave. Put the
+   `low` confidence terms first, then `medium`, then the rest. If it has more
+   than about 60 terms, show every `low` and `medium` term and every
+   character, say how many others there are, and give the path of
+   `glossary.json` for the full list.
+2. The character sheet, `characters.md`, as it is.
+3. Which names you are unsure of and why, such as a kanji name whose reading
+   you could not find.
+
+Then ask the user to approve the list or tell you what to change, and wait
+for the answer. Write each change into `glossary.json` or `characters.md` with
+your file tools; when a change renames a term, change it in both files. Show
+the changed lines and ask again, until the user approves. Then run the
+frequency count of Step 3.5 again if terms were added or removed, and go on.
+
+### 3.8. Plan Selective Re-translation
 
 Run:
 
@@ -663,10 +711,10 @@ Tell the user:
 - Any format listed as SKIPPED or FAILED, with the reason the build printed
 - That the glossary (`glossary.json`) and character sheet (`characters.md`) in the temp directory can be reused for the next volume of the same series, and that the intermediate files are kept so passages can still be fixed (Step 9)
 
-For the next volume of a series, copy the previous volume's `glossary.json`
-and `characters.md` into the new temp directory after Step 2 and before Step
-3.5, with your file tools; Steps 3.5 and 3.6 then keep them, and the new
-volume uses the same names and voices.
+For the next volume of a series, give the previous volume's temp directory
+or files as `previous_volume` (Step 1): Step 3.5 copies its `glossary.json`
+and `characters.md`, Steps 3.5 and 3.6 add only the new volume's names, and
+the new volume uses the same names and voices.
 
 Do not run `--cleanup` as part of this report. Offer it only after the user
 says they expect no more edits, and before running it, say what it deletes
@@ -718,7 +766,7 @@ chunks rather than `output.md`: whenever a chunk changes, the build re-merges
    ```
 
    **Re-translate.** Write `output_chunk<NNNN>.md` empty with your file-writing
-   tool, so the plan queues it with `empty_output`, and run Steps 3.7–4.5
+   tool, so the plan queues it with `empty_output`, and run Steps 3.8–4.5
    again. The planner re-checks the whole book, so `translation_chunk_ids` can
    also list chunks the user did not mention, typically ones whose glossary
    terms changed after they were translated. Translate only the chunks the
