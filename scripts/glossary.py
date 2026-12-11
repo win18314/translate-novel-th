@@ -35,7 +35,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from manifest import chunk_id_from_file_name, list_chunk_files
+from manifest import chunk_file_name, chunk_id_from_file_name, list_chunk_files
 
 if os.name == "nt":
     sys.exit("translate-book runs on macOS and Linux only. "
@@ -531,6 +531,97 @@ def format_terms_for_prompt(terms):
     return '\n'.join(rows)
 
 
+RECORD_IDS_FILE = 'record_ids.txt'
+
+
+def read_renames(stream):
+    """[(old, new), ...] from a JSON file such as {"renames": [{"old": ..., "new": ...}]},
+    longest old first, so a full name is replaced before a part of it."""
+    try:
+        data = json.loads(stream.read().lstrip('\ufeff'))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"the rename list is not valid JSON: {e.msg}") from None
+    pairs = data.get('renames') if isinstance(data, dict) else None
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError('the rename list must be {"renames": [{"old": "...", "new": "..."}, ...]}')
+    renames = []
+    for pair in pairs:
+        old, new = (pair.get('old'), pair.get('new')) if isinstance(pair, dict) else (None, None)
+        if not isinstance(old, str) or not isinstance(new, str) or not old.strip() or old == new:
+            raise ValueError(f"each rename needs a non-empty old and a different new, got {pair!r}")
+        renames.append((old, new))
+    return sorted(renames, key=lambda pair: -len(pair[0]))
+
+
+def _apply(text, renames):
+    count = 0
+    for old, new in renames:
+        count += text.count(old)
+        text = text.replace(old, new)
+    return text, count
+
+
+def _write_text(path, text):
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix='.rename-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def rename_everywhere(temp_dir, renames):
+    """Replace Thai spellings in the glossary targets, characters.md and every
+    output chunk of temp_dir. Thai has no spaces between words, so a short old
+    spelling can also hit other words: the report counts every replacement.
+
+    Writes the chunks to record again (their translation changed, or a term
+    they use did) to record_ids.txt. The glossary is saved first, after its
+    checks pass, so a rename it refuses changes nothing."""
+    glossary_path = os.path.join(temp_dir, 'glossary.json')
+    replaced, changed_terms = {}, []
+    glossary = load_glossary(glossary_path) if os.path.exists(glossary_path) else None
+    for term in (glossary or {}).get('terms', []):
+        target, count = _apply(term.get('target', ''), renames)
+        if count:
+            term['target'] = target
+            changed_terms.append(term)
+    texts = {}
+    for name in ['characters.md'] + list_chunk_files(temp_dir, 'output'):
+        path = os.path.join(temp_dir, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding='utf-8') as f:
+            text, count = _apply(f.read(), renames)
+        if count:
+            texts[path] = text
+            replaced[name] = count
+    if changed_terms:
+        save_glossary(glossary_path, glossary)
+        replaced['glossary.json'] = len(changed_terms)
+    for path, text in texts.items():
+        _write_text(path, text)
+
+    to_record = {chunk_id_from_file_name(name, 'output') for name in replaced if name.startswith('output_')}
+    for name in list_chunk_files(temp_dir):
+        chunk_id = chunk_id_from_file_name(name)
+        if chunk_id in to_record or not os.path.isfile(
+                os.path.join(temp_dir, chunk_file_name(chunk_id, 'output'))):
+            continue
+        with open(os.path.join(temp_dir, name), encoding='utf-8') as f:
+            source = f.read()
+        if any(_term_appears_in_text(term, source) for term in changed_terms):
+            to_record.add(chunk_id)
+    record_ids = sorted(to_record, key=lambda c: int(c[len('chunk'):]))
+    with open(os.path.join(temp_dir, RECORD_IDS_FILE), 'w', encoding='utf-8') as f:
+        f.write(''.join(f"{chunk_id}\n" for chunk_id in record_ids))
+    return {"replaced": replaced, "terms_changed": [t.get('id') for t in changed_terms],
+            "record_ids_written": len(record_ids)}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Glossary management for translate-book")
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -548,6 +639,10 @@ def main():
 
     p_hash = sub.add_parser('compute-hash', help="Print glossary_hash to stdout")
     p_hash.add_argument('temp_dir')
+
+    p_rename = sub.add_parser('rename', help="Replace Thai spellings in the glossary, characters.md and "
+                                             "every translation; the list comes on standard input")
+    p_rename.add_argument('temp_dir')
 
     args = parser.parse_args()
     if not os.path.isdir(args.temp_dir):
@@ -573,6 +668,11 @@ def main():
         elif args.cmd == 'compute-hash':
             glossary = load_glossary(glossary_path)
             print(glossary_hash(glossary))
+        elif args.cmd == 'rename':
+            if sys.stdin is None or sys.stdin.isatty():
+                raise ValueError("give the rename list on standard input")
+            print(json.dumps(rename_everywhere(args.temp_dir, read_renames(sys.stdin)),
+                             ensure_ascii=False, indent=1))
     except (OSError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)

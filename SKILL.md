@@ -46,11 +46,14 @@ Determine the following from the user's message:
 - **file_path**: the volume to translate, EPUB, PDF or Markdown — REQUIRED. EPUB gives the best result. A plain text file has to be saved as `.md` first: ask the user to do it, since copying a whole novel through your context is slow and error-prone.
 - **source_lang**: `ja` or `en`. If the user does not say, decide it in Step 3.2 from the text.
 - **novel_type**: `ln` (light novel, default) or `wn` (web novel). It decides how chapters are named in Thai. Infer it from the user's words or the source (Syosetu or Kakuyomu style episode headings mean `wn`).
-- **honorifics**: `keep` (default) or `localize`. See rule 9 of the translation prompt.
+- **honorifics**: `keep` (default) or `localize`. See rule 9 of the translation prompt in `{baseDir}/scripts/translator_prompt.md`.
 - **concurrency**: number of parallel sub-agents per batch (default: `8`)
+- **translator_mode**: `standard` (default) or `quality`. It picks the model the translating sub-agents run on (Step 4): `standard` is Sonnet at medium effort, good literary Thai at about half the cost; `quality` is Opus at medium effort, for a volume the user cares most about. Set `quality` only when the user asks for the best translation or for Opus.
+- **review**: `off` (default) or `on`. With `on`, every chunk the checks of Step 4.5 flag goes to a reviewer sub-agent on Opus at high effort, which fixes it in place. With `off`, a flagged chunk is translated again or fixed by you. Set `on` only when the user asks for a review pass.
+- **chunks_wanted**: the whole volume (default), or the part the user asked for, such as the prologue and the first chapter. A part is translated and built as a preview (Steps 3.8 and 7) and can be finished later in the same temp directory.
 - **temp_root**: optional directory in which to create the temp directory
 - **output_format**: `epub` (default), `pdf`, or `both`. Ask only if the user's words do not say; a request for a PDF alone means `pdf`.
-- **cover**: optional cover image for the EPUB's cover (JPEG, PNG, WebP or GIF), the thumbnail a reader app shows. A source EPUB's own cover page stays in the book as its first picture page either way, but it is not set as the EPUB cover, so ask the user for the cover image if they want a thumbnail.
+- **cover**: optional cover image for the EPUB's cover (JPEG, PNG, WebP or GIF), the thumbnail a reader app shows. Without one, a source EPUB's own cover image is used: Step 2 saves the image the EPUB declares as its cover to `<temp_dir>/source_cover.jpg` (or the image's own extension), and the build takes it. Ask for a cover only for a PDF or Markdown source, or when the EPUB declares none.
 - **export_name**: optional filename stem for the finished EPUB and PDF
 - **user_terms**: names and terms the user already uses, given in chat or as a file in any layout (a list, a table, a CSV, a previous volume's `glossary.json`)
 - **previous_volume**: the temp directory or the `glossary.json` and `characters.md` of an earlier volume of the same series, when this volume continues one
@@ -133,7 +136,11 @@ Novel PDFs need a look before translating:
 - A scanned PDF (pages that are pictures) has no text to extract, and this skill does no OCR. If the chunks are empty or hold only a few stray characters per page, tell the user and stop: they need an EPUB or an OCR'd copy.
 - A Japanese PDF set in vertical text can come out with lines in the wrong order. Read `chunk0001.md` and a middle chunk; if the sentences do not follow on, tell the user that an EPUB of the same volume will translate far better.
 
-Page-number lines are detected and dropped for PDF input only. If an EPUB
+Running page markers, such as a bold Page 14 at the start of a line that a
+book made from a PDF prints at every page break, are dropped for every
+format, with any footer text that repeats after them, and a paragraph the
+page break cut is joined again. Standalone page-number lines are detected
+and dropped for PDF input only. If an EPUB
 prints its page numbers as text and they show up in the chunks, it has to be
 converted again before translating, in a new temp directory. Tell the user,
 who gets one of two ways: you set `temp_root` in the request to another
@@ -180,6 +187,23 @@ Japanese novel is still `en`, because that is the text being translated) and
 episode, or status windows in 【】 point to `wn`). Tell the user what you
 decided in one line, and go on unless they correct you. Keep these values for
 the whole run: every sub-agent gets the same ones.
+
+Write them, with `honorifics`, `translator_mode` and `review` from Step 1, to
+`<temp_dir>/translation_settings.json` with your file-writing tool. The task
+files of Step 4 are made from it:
+
+```json
+{
+  "source_lang": "ja",
+  "novel_type": "ln",
+  "honorifics": "keep",
+  "translator_mode": "standard",
+  "review": "off"
+}
+```
+
+If the user gave `custom_instructions`, write them to
+`<temp_dir>/custom_instructions.md`; every sub-agent gets them as rule 16.
 
 ### 3.5. Build Glossary (term consistency)
 
@@ -319,16 +343,22 @@ Capture stdout JSON:
 - `unchanged_chunk_ids` — existing outputs already consistent with the current
   source chunks and glossary.
 
-If `record_only_chunk_ids` is non-empty, record them before launching
-sub-agents: write the ids to `<temp_dir>/record_ids.txt` with your
-file-writing tool, one per line, replacing any earlier list, then run:
+If `record_only_chunk_ids` is non-empty, check them before recording, since
+a run cut short by a usage limit or a sleeping computer can leave outputs
+that were never finished. Write the ids to `<temp_dir>/batch_ids.txt` with
+your file-writing tool, one per line, replacing any earlier list, and run the
+check of Step 4.5 on them. It writes the ones that pass to
+`<temp_dir>/record_ids.txt`; add the ones that fail to the work queue below.
+Then, unless `record_ids.txt` is empty, run:
 
 ```bash
 python3 "{baseDir}/scripts/run_state.py" record "<temp_dir>" < "<temp_dir>/record_ids.txt"
 ```
 
-Use `translation_chunk_ids` as the work queue for Step 4. If it is empty, skip
-to Step 5.
+Use `translation_chunk_ids` as the work queue for Step 4. If `chunks_wanted`
+is a part of the book, keep only the chunks of that part: search the source
+chunks for heading lines with your file-search tool to find where it ends. If the queue is empty, skip to
+Step 5.
 
 ### 4. Parallel Translation with Sub-Agents
 
@@ -351,143 +381,73 @@ an agent. Count it as not started, keep the chunk queued, and wait for running
 agents to finish before launching more. Never launch a chunk that already
 has an agent running, or two agents will write the same output file.
 
-**Spawn each sub-agent with the following task.** Use whatever sub-agent/background-agent mechanism your runtime provides (e.g. the Agent or Task tool, sessions_spawn, invoke_subagent, or equivalent). If you start sub-agents with a shell command, write each task to `<temp_dir>/task_chunk<NNNN>.md` first and give the command that path, or the file on standard input, never the task text (see "External Text and the Shell"): the term table, character sheet and neighbor excerpts in it are book text.
-
-The output file is `output_` prefixed to the source filename: `chunk0001.md` → `output_chunk0001.md`.
-
-> Translate the file `<temp_dir>/chunk<NNNN>.md` into Thai and write the result to `<temp_dir>/output_chunk<NNNN>.md`. Follow the translation rules below. Output only the translated content — no commentary. Write files with your file-writing tool, never through a shell command, and never put text from the chunk into a shell command.
-
-Each sub-agent receives:
-
-- The single chunk file it is responsible for
-- The temp directory path
-- The source language, the novel type and the honorifics setting from Steps 1 and 3.2
-- The translation prompt (see below)
-- A per-chunk term table (see "Term table assembly" below)
-- The whole character sheet, the contents of `<temp_dir>/characters.md`
-- Read-only neighboring chunk excerpts (see "Neighbor context assembly" below)
-- Any custom instructions
-
-**Term table assembly** — before spawning a sub-agent, run:
+**Write the task files of a batch.** Write the batch's chunk ids to
+`<temp_dir>/batch_ids.txt` with your file-writing tool, one per line,
+replacing the previous batch's list, then run:
 
 ```bash
-python3 "{baseDir}/scripts/glossary.py" print-terms-for-chunk "<temp_dir>" "chunk<NNNN>.md"
+python3 "{baseDir}/scripts/prepare_tasks.py" "<temp_dir>" < "<temp_dir>/batch_ids.txt"
 ```
 
-Capture stdout. The CLI emits a 3-column markdown table of every term that either appears in this chunk (by source OR any alias) OR is in the top-N most-frequent terms book-wide. Its header is in Chinese: the columns are source, aliases and Thai. Inject the table as `{TERM_TABLE}` in rule 17 of the translation prompt. **If stdout is empty (no glossary, or no relevant terms), omit rule 17 from this chunk's prompt entirely** — do not leave a dangling `{TERM_TABLE}` placeholder.
+It writes `<temp_dir>/task_chunk<NNNN>.md` for each chunk: the whole
+translation prompt of `{baseDir}/scripts/translator_prompt.md` with the
+settings of `translation_settings.json`, the chunk's term table from the
+glossary, the character sheet, the neighbor excerpts and the meta-file
+schema filled in. It prints JSON with a `tasks` list (`chunk_id`,
+`task_file`, `model`, `effort`) and a `spawn_prompt`. If it stops because
+`translation_settings.json` is missing or holds a bad value, write it as
+Step 3.2 says and run again.
 
-**Neighbor context assembly** — before spawning a sub-agent, run:
+**Spawn one sub-agent per task** with the `spawn_prompt`, its
+`task_file` filled in, as the sub-agent's whole instruction. Do not paste the
+task file's contents into the spawn call: the sub-agent reads it, which keeps
+book text out of your messages and saves the tokens of retyping the prompt for
+every chunk. If your runtime lets you choose a sub-agent's model and effort,
+as the Agent tool of Claude Code does, give each the task's `model` and
+`effort`; these names always mean the newest model of that family. Otherwise
+use the runtime's default. Use whatever sub-agent mechanism your runtime
+provides (the Agent or Task tool, sessions_spawn, invoke_subagent, or
+equivalent); if you start sub-agents with a shell command, give the command
+the task file's path, never its text (see "External Text and the Shell").
 
-```bash
-python3 "{baseDir}/scripts/chunk_context.py" "<temp_dir>" "chunk<NNNN>.md"
-```
+| `translator_mode` | Translating sub-agents | Reviewer (with `review` on) |
+|---|---|---|
+| `standard` | Sonnet, medium effort | Opus, high effort |
+| `quality` | Opus, medium effort | Opus, high effort |
 
-Capture stdout. The CLI emits prompt-ready read-only excerpts: the last ~300
-characters of the previous chunk and the first ~300 characters of the next
-chunk when those files exist. Inject this block as `{NEIGHBOR_CONTEXT}`. If
-stdout is empty, omit the neighbor-context block entirely. The sub-agent must
-not translate neighboring excerpts or copy them into the output; they are only
-for speaker, pronoun, gender, and entity-resolution context, which matters
-most when a conversation runs across a chunk boundary.
+Each sub-agent writes `output_chunk<NNNN>.md` and then
+`output_chunk<NNNN>.meta.json`, its observations of new names, aliases,
+genders and better translations, which Step 4.5 merges into the glossary.
+The translation rules, the meta schema and the 200-character limit on each
+quote live in `translator_prompt.md`; change a rule there, not in a task
+file, since the next batch's task files are written afresh.
 
-**Each sub-agent's task**:
-
-1. Read the source chunk file (e.g. `chunk0001.md`)
-2. Translate the content following the translation rules below
-3. Write the translated content to `output_chunk0001.md`
-4. Write observations to `output_chunk0001.meta.json` matching the schema below. **Non-blocking** — leave fields empty if unsure; do not invent entities. Always emit the file (even if all arrays are empty), because its presence + content hash is how the main agent tracks whether feedback was already merged. A character's gender, seen in the text, goes in `attribute_hypotheses`.
-
-**Sub-agent meta schema** (`output_chunk<NNNN>.meta.json`):
-
-```json
-{
-  "schema_version": 1,
-  "new_entities": [
-    {"source": "Taig", "target_proposal": "ไทก์", "category": "person",
-     "evidence": "<≤200-char quote from the chunk>"}
-  ],
-  "alias_hypotheses": [
-    {"variant": "Taig", "may_be_alias_of_source": "Tai",
-     "evidence": "<≤200-char quote>"}
-  ],
-  "attribute_hypotheses": [
-    {"entity_source": "Tai", "attribute": "gender", "value": "male",
-     "confidence": "high", "evidence": "<≤200-char quote>"}
-  ],
-  "used_term_sources": ["Tai", "Manhattan"],
-  "conflicts": [
-    {"entity_source": "Tai", "field": "target", "injected": "ไท",
-     "observed_better": "ไท่", "evidence": "<≤200-char quote>"}
-  ]
-}
-```
-
-**Do NOT include a `chunk_id` field** — chunk identity is derived from the filename. Putting it in the payload creates a hallucination hole and validation will reject the file.
-
-The meta file is read by the main agent later and merged into `glossary.json` (see `merge_meta.py`). Sub-agents should fill the schema honestly: cite real quotes from the chunk, never invent entities to "look productive". An empty meta is a perfectly valid output.
-
-**IMPORTANT**: Each sub-agent translates exactly ONE chunk and writes the result directly to the output file. No START/END markers needed.
-
-#### Translation Prompt for Sub-Agents
-
-Include this translation prompt in each sub-agent's instructions. Replace {SOURCE_LANGUAGE} with Japanese or English, {NOVEL_TYPE} with light novel or web novel, and {HONORIFICS} with keep or localize:
-
----
-
-You are translating part of a {NOVEL_TYPE} from {SOURCE_LANGUAGE} into Thai, for Thai readers of the genre. Write Thai that reads as if it had been written in Thai, while keeping every event, line of dialogue and nuance of the original.
-
-Completeness and format
-
-1. Translate everything, in order. Do not summarize, skip, merge, split or reorder paragraphs, and do not add anything: no commentary, no translator's notes, no explanations. Output only the translated Markdown.
-2. Keep the Markdown exactly as it is: headings, emphasis, paragraph breaks, blank lines, lists, links and raw HTML tags. Footnote references such as `[^12]` and definitions such as `[^12]:` stay where they are with the same numbers; translate only the note text. Scene-break lines (for example ＊＊＊, ◇◇◇, ※, or a line of asterisks or dashes) stay unchanged on their own line.
-3. Copy every image exactly as it is and leave it exactly where it is. An image line such as `![alt](path)`, or a raw HTML img tag, stays character for character the same, alt text and path included, between the same two paragraphs as in the source. Light novels place each illustration and insert page at a precise moment of the story, so never move, merge, drop, add or edit one, even when it interrupts a scene; the build checks that every image is still after the same paragraph. In other raw HTML, when you translate an attribute value (`alt`, `title`), write `"` as “ ” or `&quot;`, `'` as ‘ ’ or `&#39;`, `<` as `&lt;`, `>` as `&gt;` and `&` as `&amp;`, so the tag stays valid; do not change `src` or `href`.
-4. Headings keep the level they have in the source. A chapter number on its own line followed by the title is one heading: merge them. Name chapters the way Thai {NOVEL_TYPE} readers expect:
-   - light novel: 第一章 or Chapter 1 becomes บทที่ 1; プロローグ or Prologue becomes บทนำ; エピローグ or Epilogue becomes บทส่งท้าย; 幕間 or Interlude becomes บทแทรก; あとがき or Afterword becomes คำส่งท้าย; 番外編 or Side Story becomes ตอนพิเศษ; 第1巻 or Volume 1 becomes เล่ม 1
-   - web novel: 第12話 or Episode 12 becomes ตอนที่ 12; an arc heading such as 第三章 becomes บทที่ 3; the author's note after an episode stays where it is, translated
-   - Do not turn ordinary lines into headings.
-
-Thai style
-
-5. Narration is in natural written Thai; dialogue is spoken Thai in each character's own voice, as the character sheet describes. Restructure sentences into Thai order instead of following the source word by word. Avoid patterns that make Thai read as a translation: the passive with ถูก or โดน where nothing bad happens, long chains of ซึ่ง and ที่, and turning verbs into การ and ความ nouns.
-6. No spaces between Thai words; a single space where Thai separates sentences or clauses; never a zero-width space. Japanese 「」 become “ ”, and 『』 become ‘ ’ (nested quotes, titles, voices over a phone or in a message). Japanese ellipses …… become …, dashes ―― become —, and ！？ become !?. A stretched sound written with ～ or ー is rendered with a lengthened Thai spelling or a single ~. Write ๆ right after its word.
-7. Numbers use Arabic digits. Keep units, and keep years as the source gives them (no conversion to the Buddhist era).
-8. Pronouns and particles follow the character sheet. Thai often leaves out the subject: drop a pronoun when Thai would. In narration, use เขา for a man or an unknown person and เธอ for a woman. For a character the sheet does not cover, choose from the source:
-   - Japanese first person: 俺 ผม or ข้า or ฉัน (rough male, by character); 僕 ผม; 私 ฉัน, or ผม for a formal man, or ดิฉัน for a very formal woman; あたし ฉัน or ชั้น; わし or 儂 ข้า; 拙者 ข้าน้อย; 妾 or 余 ข้า or เรา
-   - Japanese second person: お前 แก or นาย or เจ้า; 君 เธอ or นาย; あなた คุณ or เธอ; 貴様 แก or เจ้า
-   - English: choose I and you by who is speaking to whom
-   - Add ครับ, ค่ะ, นะ, สิ, ล่ะ, เถอะ and other particles only where the speaker's register and the moment call for them; never in narration.
-9. Honorifics ({HONORIFICS}):
-   - keep: transliterate the suffix and write it straight after the Thai name: ซัง, คุง, จัง, ซามะ, โดโนะ. Translate the address forms that Thai has: 先輩 or senpai is รุ่นพี่, 先生 or sensei is อาจารย์ (คุณหมอ for a doctor), お兄ちゃん is พี่ or พี่ชาย as the scene needs.
-   - localize: drop the suffixes and carry the same respect with คุณ, ท่าน, พี่, น้อง and the particles.
-   - From an English source, follow what the English text does: if it keeps -san and the like, apply the setting above; Mr. and Ms. become คุณ.
-10. Onomatopoeia and mimetic words become natural Thai sound words or a short description (ドキドキ ใจเต้นตึกตัก). A sound effect on its own line stays on its own line.
-11. Names, skills, spells, items and titles follow the term table exactly. A name that is not in the table is transliterated (Japanese from its reading, Western names by pronunciation) and reported in the meta file's `new_entities`. In-world loanwords take the genre's usual Thai: スキル สกิล, レベル เลเวล, ギルド กิลด์, ステータス สเตตัส; HP, MP, EXP and stat abbreviations stay in Latin letters.
-12. Status windows, system messages, chat logs, posts and text in 【】 keep their layout, line breaks and brackets; translate the labels and values that are words.
-13. Ruby (a reading in rt tags, or in brackets right after a word): if it only gives the pronunciation, drop it; if the author uses it to give a different meaning (本気 read as マジ, 強敵 read as とも), translate the meaning the author intends. For names, use the reading to transliterate.
-14. Wordplay, puns and jokes: find a Thai equivalent that keeps the effect, or keep the sense; do not add notes.
-15. Keep the tone and intensity of the original in every scene: crude, tender, comic or violent passages stay as they are, neither softened nor heightened.
-16. {CUSTOM_INSTRUCTIONS if provided}
-17. Terms: use these translations exactly. When a word in the first column or any word in the second column appears in the text, write the Thai from the last column.
-
-{TERM_TABLE}
-
-Character sheet (read-only: for names, pronouns and voices; do not copy it into the output):
-
-{CHARACTER_SHEET}
-
-Neighbor context (read-only: do not translate it or copy it into the output; use it only to tell who is speaking and who a pronoun or name refers to across the chunk boundary; omitted when empty):
-
-{NEIGHBOR_CONTEXT}
-
-Markdown to translate:
-
----
+If the runtime stops sub-agents on a usage limit, or the computer sleeps,
+some chunks end without their two files. Nothing is lost: once the user can
+go on, run Step 4.5 for the chunks that finished, and the chunks still
+missing come back in the next plan of Step 3.8. Never put two
+agents on one chunk: resume the stopped agent or start a new one, not both.
 
 ### 4.5. Merge Sub-Agent Meta Into Glossary (after each batch)
 
-Each sub-agent emitted an `output_chunk<NNNN>.meta.json` alongside its translated chunk. After every batch completes, first record the completed chunk outputs in `run_state.json` while the glossary is still the one used for that batch, then merge observations into the canonical glossary so subsequent batches see an enriched glossary.
+Each sub-agent emitted an `output_chunk<NNNN>.meta.json` alongside its translated chunk. After every batch completes, first check the translations, then record the good ones in `run_state.json` while the glossary is still the one used for that batch, then merge observations into the canonical glossary so subsequent batches see an enriched glossary.
 
-1. Record successfully translated chunks from this batch before mutating the glossary. Write their ids to `<temp_dir>/record_ids.txt` with your file-writing tool, one per line, replacing the previous list, then run:
+0. Check the batch. Sub-agents sometimes drop paragraphs, merge a heading with its subtitle or stop early, and only some of that breaks the build. Run, with `batch_ids.txt` still holding the batch:
+
+   ```bash
+   python3 "{baseDir}/scripts/check_chunks.py" "<temp_dir>" < "<temp_dir>/batch_ids.txt"
+   ```
+
+   It compares each translation with its source without a model and prints JSON. `failed` lists chunks with no translation, no meta file, or a paragraph count that differs from the source; `warnings` lists kana or English sentences left in the translation, Japanese punctuation, and glossary terms whose Thai is missing. It writes the chunks that did not fail to `<temp_dir>/record_ids.txt`. Record those first (item 1), since every check rewrites that file. What to do with the flagged chunks depends on `review`:
+
+   - `off`: a failed chunk is translated again by a new sub-agent with the same task file, once; if it fails again, fix it yourself by comparing it with its source. Fix a warning yourself when it is small (a leftover word, a term), or translate the chunk again.
+   - `on`: write the flagged chunk ids, failed and warned, to `<temp_dir>/batch_ids.txt` and run the review command below. Spawn one reviewer per task as in Step 4, with the task's `model` and `effort`. Each fixes the translation in place and writes `review_chunk<NNNN>.txt`, a short list of what it changed; read these and mention anything notable in your progress message. Then check those chunks again with the command above.
+
+   ```bash
+   python3 "{baseDir}/scripts/prepare_tasks.py" "<temp_dir>" --review < "<temp_dir>/batch_ids.txt"
+   ```
+
+1. Record the chunks that passed, before mutating the glossary. Their ids are in `<temp_dir>/record_ids.txt`, written by the check; if it is empty, skip this item. Run:
 
    ```bash
    python3 "{baseDir}/scripts/run_state.py" record "<temp_dir>" < "<temp_dir>/record_ids.txt"
@@ -544,6 +504,11 @@ On a fresh run after a previous interrupted batch, `prepare-merge` will pick up 
 
 ### 5. Verify Completeness and Retry
 
+When `chunks_wanted` is a part of the book, verify only that part: the other
+chunks are not missing, just not translated yet. Run the checks below on
+those chunks (with their ids in `batch_ids.txt` instead of `--all`) and skip
+the ones about every chunk.
+
 After all batches complete, list `<temp_dir>` with your file-listing tool to check that every source chunk has a corresponding output file.
 
 If any are missing, retry them — each missing chunk as its own sub-agent. Maximum 2 attempts per chunk (initial + 1 retry).
@@ -553,12 +518,13 @@ Also read `manifest.json` and verify:
 - Every chunk id has a corresponding output file
 - No output file is empty (0 bytes) or blank (whitespace-only)
 
-Then check what the sub-agents left behind, with your file-search tool over `<temp_dir>/output_chunk*.md` (the patterns are fixed text, so no book text reaches a shell):
+Then check every chunk once more, now that the glossary is complete:
 
-- **Untranslated source.** For a Japanese source, search for hiragana and katakana (the ranges ぁ-ゟ and ゠-ヿ); for an English source, look for lines that are still whole English sentences. Kana kept on purpose, such as a sound written in a sign, is rare; most hits mean a skipped passage.
-- **Leftover Japanese punctuation.** 「」『』。、 in the output mean rule 6 was not followed; fix them in the chunk.
-- **Skipped passages.** Compare each output's size with its source's: one that is much shorter than the others, relative to its source, likely dropped text. Open it and compare.
-- **Voice drift.** Read a few dialogue scenes of the main characters from chunks far apart and check them against the character sheet.
+```bash
+python3 "{baseDir}/scripts/check_chunks.py" "<temp_dir>" --all
+```
+
+Handle what it flags as in Step 4.5. Kana kept on purpose, such as a sound written on a sign, is rare; most kana hits mean a skipped passage. A term warning can also mean the term was added to the glossary after the chunk was translated. The check cannot see voice drift: read a few dialogue scenes of the main characters from chunks far apart and compare them with the character sheet.
 
 Fix small problems by editing the chunk and recording it (the **Edit** path in Step 9); re-translate a chunk with larger problems.
 
@@ -571,10 +537,11 @@ code blocks:
 python3 "{baseDir}/scripts/merge_and_build.py" --temp-dir "<temp_dir>" --headings
 ```
 
-Look for chapters split into two headings (a bare number heading followed by
-the title heading), the same kind of unit at different levels (one chapter
-`#`, the next `##`), chapters named two ways (บทที่ in one place, ตอนที่ in
-another), and illustration captions or scene breaks that became headings.
+Look for the same kind of unit at different levels (one chapter `#`, the
+next `##`), chapters named two ways (บทที่ in one place, ตอนที่ in another),
+and illustration captions or scene breaks that became headings. A chapter
+number and its title on two lines stay two lines, as in the source: joining
+them changes the paragraph count, and the build then rejects the chunk.
 Fix them in the `output_chunk*.md` files and record each edited chunk (see
 the **Edit** path in Step 9).
 
@@ -669,6 +636,23 @@ For `both`:
 python3 "{baseDir}/scripts/merge_and_build.py" --temp-dir "<temp_dir>" --formats epub,pdf
 ```
 
+**A part of the book.** When `chunks_wanted` is a part, or the user wants to
+read a chapter before the rest is translated, build a preview instead: write
+the ids of the chunks to build to `<temp_dir>/preview_ids.txt`, one per line,
+in book order, then run the following, with the format list the user chose in
+place of `epub`:
+
+```bash
+python3 "{baseDir}/scripts/merge_and_build.py" --temp-dir "<temp_dir>" --formats epub --preview < "<temp_dir>/preview_ids.txt"
+```
+
+It copies those chunks and their translations into `<temp_dir>/preview`,
+builds there with every check of a full build, and leaves the full build's
+files alone. The file is `<temp_dir>/preview/book.epub` (or `book.pdf`), with
+the Thai title and the cover, and no export-name copy. The rest of the book
+can be translated later in the same temp directory: Step 3.8 then queues only
+the chunks still missing, and the full build runs as above.
+
 Calibre's PDF of a long novel takes several minutes, so tell the user before
 a PDF build. Both formats follow the source's reading order, page by page, with
 every illustration and insert page where the source has it. The EPUB holds the
@@ -679,7 +663,9 @@ only if the user asks for one, by adding it to the list, such as `epub,docx`.
 
 The EPUB cover is the request's `cover` (Step 2): the build reads the image's
 path from `<temp_dir>/request.json` and the image from there, so it has to
-stay where it was. To add or change the cover later, or if the build reports
+stay where it was. Without a `cover` in the request, the build uses
+`<temp_dir>/source_cover.*`, the source EPUB's own cover, when Step 2 saved
+one. If the user wants no cover at all, delete that file before building. To add or change the cover later, or if the build reports
 that the image is not found, write the request from `<temp_dir>/request.json`
 with the image's current path (ask the user where it is) or `null`, run Step
 2 again (it keeps the chunks), delete the earlier outputs with
@@ -726,6 +712,36 @@ If the user finds problems in a few places after the build, fix the affected
 chunks rather than `output.md`: whenever a chunk changes, the build re-merges
 `output.md` from the chunks and discards edits made there.
 
+**A name or term spelled differently.** When the user changes how a name or
+term is written in Thai, during the run or after the build, change it
+everywhere with one command instead of editing files one by one. Write the
+changes to `<temp_dir>/rename.json` with your file-writing tool, then run:
+
+```bash
+python3 "{baseDir}/scripts/glossary.py" rename "<temp_dir>" < "<temp_dir>/rename.json"
+```
+
+```json
+{
+  "renames": [
+    {"old": "ซาระ สวาร์เนอร์", "new": "สาละ สุวรรณา"},
+    {"old": "ซาระ", "new": "สาละ"}
+  ]
+}
+```
+
+It replaces each old spelling with the new one in the glossary's Thai,
+`characters.md` and every translated chunk, longest first, so a full name is
+replaced before a part of it. It reports how many replacements each file
+got, and writes the chunks to record again to `<temp_dir>/record_ids.txt`;
+record them with the `record` command below. Thai has no spaces between
+words, so a short old spelling can also hit other words: give full names
+where you can, and if a count looks too high, search the chunks for the new
+spelling and check. When the series has other volumes in temp
+directories of their own, run the same command for each, with that
+directory as `<temp_dir>` and the same `rename.json` copied into it. Then
+build again (Step 7).
+
 1. Find the chunk: search `<temp_dir>/output_chunk*.md` for the passage
    with your file-search tool. The passage is book text, so to use `grep`,
    write it to `<temp_dir>/search.txt` with your file-writing tool and run
@@ -746,8 +762,8 @@ chunks rather than `output.md`: whenever a chunk changes, the build re-merges
 
    - `glossary_term_hash_changed` (its `detail` lists the term ids) or
      `glossary_term_selection_changed`: bring those terms in line with the
-     term table that Step 4's `print-terms-for-chunk` command prints for the
-     chunk, in the same edit.
+     term table that `prepare_tasks.py` writes into the chunk's task file
+     (Step 4), in the same edit.
    - `manifest_source_hash_changed`: the source chunk was edited after
      splitting. Run Step 2 again first (write the request from
      `<temp_dir>/request.json`, then run Step 2's first command), without

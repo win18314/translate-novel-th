@@ -28,6 +28,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import calibre_html_publish  # noqa: E402
+import manifest  # noqa: E402
 import merge_and_build  # noqa: E402
 
 
@@ -2512,6 +2513,59 @@ class FormatSelectionTest(unittest.TestCase):
         copied = merge_and_build.export_named_aliases(temp_dir, "เล่ม 1", formats=(".epub",))
         self.assertEqual(sorted(copied), ["เล่ม 1.epub", "เล่ม 1.html"])
         self.assertFalse(Path(temp_dir, "เล่ม 1.pdf").exists())
+
+
+class PreviewBuildTest(unittest.TestCase):
+    """--preview builds part of the book in <temp_dir>/preview without touching the full build."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.temp_dir)
+        names = []
+        for n in (1, 2, 3):
+            Path(self.temp_dir, f"chunk{n:04d}.md").write_text(f"source {n}\n", encoding="utf-8")
+            names.append(f"chunk{n:04d}.md")
+        for n in (1, 2):
+            Path(self.temp_dir, f"output_chunk{n:04d}.md").write_text(f"ต้นฉบับ {n}\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            manifest.create_manifest(self.temp_dir, names, os.path.join(self.temp_dir, "input.md"))
+        Path(self.temp_dir, "images").mkdir()
+        Path(self.temp_dir, "title.txt").write_text("เล่ม 1", encoding="utf-8")
+        Path(self.temp_dir, "export_name.txt").write_text("เล่ม 1", encoding="utf-8")
+        Path(self.temp_dir, "source_cover.jpg").write_bytes(b"JPEG")
+
+    def test_copies_the_chunks_with_a_manifest_of_their_own_and_merges(self):
+        preview = merge_and_build.make_preview_dir(self.temp_dir, ["chunk0002", "chunk0001"])
+        self.assertEqual(preview, os.path.join(self.temp_dir, "preview"))
+        self.assertEqual(merge_and_build.list_chunk_files(preview, "output"),
+                         ["output_chunk0001.md", "output_chunk0002.md"])
+        chunks = manifest.load_manifest(preview)["chunks"]
+        self.assertEqual([(c["id"], c["order"]) for c in chunks], [("chunk0002", 1), ("chunk0001", 2)])
+        self.assertTrue(os.path.islink(os.path.join(preview, "images")))
+        self.assertTrue(os.path.isfile(os.path.join(preview, "title.txt")))
+        self.assertFalse(os.path.exists(os.path.join(preview, "export_name.txt")))
+        self.assertEqual(Path(preview, "source_cover.jpg").read_bytes(), b"JPEG")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(merge_and_build.merge_markdown_files(preview))
+        self.assertEqual(Path(preview, "output.md").read_text(encoding="utf-8"), "ต้นฉบับ 2\n\nต้นฉบับ 1\n\n")
+        self.assertFalse(os.path.exists(os.path.join(self.temp_dir, "output.md")))
+
+    def test_a_second_preview_drops_chunks_no_longer_listed(self):
+        merge_and_build.make_preview_dir(self.temp_dir, ["chunk0001", "chunk0002"])
+        preview = merge_and_build.make_preview_dir(self.temp_dir, ["chunk0001"])
+        self.assertEqual(merge_and_build.list_chunk_files(preview), ["chunk0001.md"])
+        self.assertEqual(merge_and_build.list_chunk_files(preview, "output"), ["output_chunk0001.md"])
+
+    def test_refuses_untranslated_unknown_chunks_and_a_foreign_preview_dir(self):
+        for ids, message in ((["chunk0003"], "translate it first"), (["chunk0009"], "not in manifest")):
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, message):
+                merge_and_build.make_preview_dir(self.temp_dir, ids)
+        self.assertFalse(os.path.exists(os.path.join(self.temp_dir, "preview")))
+        Path(self.temp_dir, "preview").mkdir()
+        Path(self.temp_dir, "preview", "notes.txt").write_text("mine", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "was not made by --preview"):
+            merge_and_build.make_preview_dir(self.temp_dir, ["chunk0001"])
+        self.assertEqual(os.listdir(os.path.join(self.temp_dir, "preview")), ["notes.txt"])
 
 
 class IllustrationStyleTest(unittest.TestCase):

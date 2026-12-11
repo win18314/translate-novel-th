@@ -59,6 +59,17 @@ class RunStateTests(unittest.TestCase):
         self._write(temp_dir / "glossary.json", json.dumps(glossary_doc(), ensure_ascii=False))
         return tmp, temp_dir
 
+    def test_status_lists_the_queue_and_outputs_cut_short(self):
+        tmp, temp_dir = self._workspace()
+        with tmp:
+            self._write(temp_dir / "output_chunk0001.meta.json", "{}")
+            (temp_dir / "output_chunk0002.md").unlink()
+            status = run_state.status(str(temp_dir))
+            self.assertEqual(status["translation_chunk_ids"], ["chunk0002"])
+            self.assertEqual(status["unfinished_chunk_ids"], [])
+            self._write(temp_dir / "output_chunk0002.md", "ครึ่งเดียว\n")
+            self.assertEqual(run_state.status(str(temp_dir))["unfinished_chunk_ids"], ["chunk0002"])
+
     def test_untracked_outputs_are_record_only_by_default(self):
         tmp, temp_dir = self._workspace()
         with tmp:

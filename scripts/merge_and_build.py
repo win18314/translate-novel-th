@@ -24,12 +24,13 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
-from manifest import (chunk_id_from_file_name, list_chunk_files, load_manifest,
-                      read_output_text, validate_for_merge)
+from manifest import (chunk_file_name, chunk_id_from_file_name, list_chunk_files, load_manifest,
+                      read_output_text, save_manifest, validate_for_merge)
 from calibre_html_publish import EXIT_TIMED_OUT
+from run_state import read_chunk_ids
 from calibre_runner import CalibreProblem, find_calibre_convert, run_tree
 from convert import (Own, _fenced_code_line_indices, _remove_own_file, _write_atomically,
-                     check_cover_file, load_stored_request)
+                     check_cover_file, load_stored_request, source_cover_path)
 
 if os.name == "nt":
     sys.exit("translate-book runs on macOS and Linux only. "
@@ -1784,6 +1785,56 @@ def delete_outputs(temp_dir):
 # Main
 # =============================================================================
 
+PREVIEW_DIR = 'preview'
+PREVIEW_MARK = '.preview-of-temp-dir'
+PREVIEW_COPIED = ('config.txt', 'request.json')
+
+
+def make_preview_dir(temp_dir, chunk_ids):
+    """Copy the given chunks and their translations into <temp_dir>/preview with
+    a manifest of their own, and return that directory, so a build of part of
+    the book runs through every check of a full build without touching the
+    full build's files. Chunks of an earlier preview that are not listed now are
+    removed from it; nothing outside it changes.
+    """
+    entries = {chunk['id']: chunk for chunk in load_manifest(temp_dir)['chunks']}
+    for chunk_id in chunk_ids:
+        if chunk_id not in entries:
+            raise ValueError(f"{chunk_id} is not in manifest.json")
+        if not os.path.isfile(os.path.join(temp_dir, chunk_file_name(chunk_id, 'output'))):
+            raise ValueError(f"{chunk_file_name(chunk_id, 'output')} does not exist yet: translate it first")
+    preview = os.path.join(temp_dir, PREVIEW_DIR)
+    mark = os.path.join(preview, PREVIEW_MARK)
+    if not os.path.lexists(preview):
+        os.mkdir(preview)
+        open(mark, 'w').close()
+    elif os.path.islink(preview) or not os.path.isfile(mark):
+        raise ValueError(f"{preview} exists but was not made by --preview: move it away and run again")
+    for kind in ('source', 'output'):
+        for name in list_chunk_files(preview, kind):
+            if chunk_id_from_file_name(name, kind) not in chunk_ids:
+                os.unlink(os.path.join(preview, name))
+    for chunk_id in chunk_ids:
+        for kind in ('source', 'output'):
+            name = chunk_file_name(chunk_id, kind)
+            # copyfile, not copy2: a fresh mtime makes the merge redo output.md
+            shutil.copyfile(os.path.join(temp_dir, name), os.path.join(preview, name))
+    chunks = [dict(entries[chunk_id], order=n) for n, chunk_id in enumerate(chunk_ids, 1)]
+    save_manifest(preview, {"chunk_count": len(chunks), "source_hash": "", "chunks": chunks})
+    for name in PREVIEW_COPIED + (TITLE_FILE, AUTHOR_FILE):
+        if os.path.isfile(os.path.join(temp_dir, name)):
+            shutil.copyfile(os.path.join(temp_dir, name), os.path.join(preview, name))
+        elif os.path.isfile(os.path.join(preview, name)):
+            os.unlink(os.path.join(preview, name))
+    cover = source_cover_path(temp_dir)
+    if cover:
+        shutil.copyfile(cover, os.path.join(preview, os.path.basename(cover)))
+    images = os.path.join(temp_dir, 'images')
+    if os.path.isdir(images) and not os.path.lexists(os.path.join(preview, 'images')):
+        os.symlink(os.path.abspath(images), os.path.join(preview, 'images'))
+    return preview
+
+
 def main():
     parser = argparse.ArgumentParser(description='Merge translated pages and build final outputs')
     parser.add_argument('--temp-dir', required=True, help='Temp directory path')
@@ -1803,6 +1854,9 @@ def main():
                       help='Delete the outputs and export copies that earlier builds recorded in '
                            f'{OUTPUTS_RECORD}, if unchanged since, keeping chunks and translations, '
                            'and exit without building')
+    mode.add_argument('--preview', action='store_true',
+                      help=f'Build only the chunks whose ids come on standard input, in <temp-dir>/{PREVIEW_DIR}, '
+                           'leaving the full build alone')
 
     args = parser.parse_args()
     temp_dir = args.temp_dir
@@ -1810,6 +1864,16 @@ def main():
     if not os.path.isdir(temp_dir):
         print(f"Error: Temp directory not found: {temp_dir}")
         sys.exit(1)
+
+    if args.preview:
+        try:
+            if sys.stdin is None or sys.stdin.isatty():
+                raise ValueError("give the chunk ids to preview on standard input")
+            temp_dir = make_preview_dir(temp_dir, read_chunk_ids(sys.stdin))
+        except (OSError, ValueError) as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        print(f"Preview build of part of the book in: {temp_dir}")
 
     if not args.delete_outputs:
         try:
@@ -1834,7 +1898,7 @@ def main():
         title_override = args.title or read_name_file(temp_dir, TITLE_FILE)
         author_override = args.author or read_name_file(temp_dir, AUTHOR_FILE)
         export_name_given = args.export_name or read_name_file(temp_dir, EXPORT_NAME_FILE)
-        cover = args.cover or stored_request_cover(temp_dir)
+        cover = args.cover or stored_request_cover(temp_dir) or source_cover_path(temp_dir)
     except (OSError, ValueError) as e:
         print(f"Error: {e}")
         sys.exit(1)

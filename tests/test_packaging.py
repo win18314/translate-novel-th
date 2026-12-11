@@ -145,7 +145,7 @@ LITERAL_BACKTICK_START = re.compile(
 ASCII_PUNCTUATION = frozenset(string.punctuation)
 SCRIPT_NAMES = frozenset(path.name for path in SCRIPT_DIR.glob("*.py"))
 # Files in <temp_dir> that a command may give a script on standard input.
-STDIN_FILES = frozenset({"merge_decisions.json", "record_ids.txt"})
+STDIN_FILES = frozenset({"merge_decisions.json", "record_ids.txt", "batch_ids.txt", "preview_ids.txt", "rename.json"})
 QUOTED_ARGUMENTS = frozenset({'"<temp_dir>"', '"chunk<NNNN>.md"'})
 LITERAL_WORD = re.compile(r"(--?)?[a-z]+(-[a-z]+)*(,[a-z]+)*(\.json)?")
 GREP_COMMAND = 'grep -F -f "<temp_dir>/search.txt" "<temp_dir>"/output_chunk*.md'
@@ -162,7 +162,6 @@ HTML_REFERENCE = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+
 # Inline code that is prose, though it has a space (which makes inline code a
 # command) or shell syntax.
 PROSE_SPANS = frozenset({
-    "![alt](path)",
     "Input file:",
     "Temp directory:",
     "chunk_count < 5",
@@ -189,13 +188,11 @@ JSON_FIELDS = frozenset({
     "version", "terms", "id", "source", "target", "category", "aliases", "gender",
     "confidence", "frequency", "evidence_refs", "notes", "high_frequency_top_n",
     "applied_meta_hashes",
-    "schema_version", "new_entities", "target_proposal", "evidence", "alias_hypotheses",
-    "variant", "may_be_alias_of_source", "attribute_hypotheses", "entity_source",
-    "attribute", "value", "used_term_sources", "conflicts", "field", "injected",
-    "observed_better",
-    "kind", "candidate_source", "choice",
+    "variant", "kind", "candidate_source", "choice",
+    "source_lang", "novel_type", "honorifics", "translator_mode", "review",
+    "renames", "old", "new",
 })
-JSON_STRINGS = frozenset({"<≤200-char quote from the chunk>", "<≤200-char quote>"})
+JSON_STRINGS = frozenset()
 
 
 def markdown_parts(text):
@@ -657,7 +654,7 @@ class SkillCommandShapeTest(unittest.TestCase):
         # A renderer shows a json block as code, so parsing as JSON is not
         # enough: what it holds is checked like inline code.
         examples = ['{"input": "/books/alice.epub", "target_lang": "zh", "cover": null}',
-                    '{"terms": [{"id": "Tai", "evidence": "<≤200-char quote>"}], "version": 2}']
+                    '{"terms": [{"id": "Tai", "notes": "plain words"}], "version": 2}']
         for data in examples:
             with self.subTest(data=data):
                 self.assertEqual(skill_command_problems(self.text + "\n```json\n" + data + "\n```\n"), [])
@@ -784,7 +781,7 @@ class SkillCommandShapeTest(unittest.TestCase):
 
     def test_allows_entities_placeholders_and_listed_spans(self):
         line = ("See `&quot;`, `&#39;`, `<temp_dir>/title.txt`, `chunk<NNNN>.md`, "
-                '`{TARGET_LANGUAGE}`, `output_chunk*.md`, `\\"`, `<`, `$(...)` and `![alt](path)`.')
+                '`{TARGET_LANGUAGE}`, `output_chunk*.md`, `\\"`, `<`, `$(...)` and `Input file:`.')
         self.assertEqual(skill_command_problems(self.text + "\n" + line + "\n"), [])
 
     def test_rejects_inline_commands_and_placeholders(self):
@@ -946,7 +943,7 @@ class SkillCommandRuntimeTest(unittest.TestCase):
                 self.assertNotRegex(temp_dir, r"(^|/)-")
                 physical = cwd / temp_dir
                 physical.mkdir(parents=True)
-                files = ["merge_decisions.json", "record_ids.txt", "search.txt",
+                files = ["merge_decisions.json", "record_ids.txt", "batch_ids.txt", "preview_ids.txt", "rename.json", "search.txt",
                          "output_chunk0001.md", "output_chunk0002.md"]
                 for name in files:
                     (physical / name).write_text(hostile_text(name), encoding="utf-8")

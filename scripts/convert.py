@@ -22,12 +22,14 @@ import bisect
 import errno
 import glob
 import hashlib
+import html as _html
 import json
+import posixpath
 import re
 import stat
 import unicodedata
 import urllib.parse
-from collections import namedtuple
+from collections import Counter, namedtuple
 from html.parser import HTMLParser
 
 from manifest import chunk_file_name, create_manifest, file_hash, list_chunk_files, nth_chunk_id
@@ -1786,6 +1788,76 @@ def _detect_page_number_lines(lines):
     return {digit_indices[i] for i in lnds}
 
 
+_PAGE_MARKER_RE = re.compile(r'^\s*(?:\*\*|__)?\s*page\s+(\d+)\s*(?:\*\*|__)?', re.IGNORECASE)
+_FOOTER_GROUPS_RE = re.compile(r'^(?:\s*\*\*[^*\n]*\*\*)+')
+# A paragraph that ends with one of these (after closing emphasis) ends a sentence.
+_SENTENCE_END = ('.', '!', '?', '”', '…', '"', '’', ':', ')', '。', '！', '？', '」', '』', '）', '—')
+_CJK_CHAR_RE = re.compile(r'[぀-ヿ㐀-鿿＀-￯]')
+
+
+def _is_body_text(line):
+    s = line.strip()
+    return bool(s) and not s.startswith(('#', '!', '<', '>', '|', '[^', '```', '~~~'))
+
+
+def _join_text(prev, rest):
+    sep = '' if _CJK_CHAR_RE.match(rest[:1]) or _CJK_CHAR_RE.match(prev.rstrip()[-1:]) else ' '
+    return prev.rstrip() + sep + rest.lstrip()
+
+
+def _strip_page_markers(lines):
+    """Drop running page markers such as `**Page 14** ** **` that a PDF-made
+    book prints at every page break, and mend the paragraph the break cut.
+
+    Markers count only when at least four of them carry page numbers in a
+    mostly rising sequence, the same test as standalone page-number lines. A
+    run of bold groups right after the marker that repeats on at least half of
+    them (an empty `** **`, or a site or book name) is part of the footer and
+    goes too. Text left on the marker's line continues the paragraph before
+    it when that paragraph does not end a sentence; otherwise it starts a new
+    paragraph.
+    """
+    found = [(i, m) for i, line in enumerate(lines) for m in [_PAGE_MARKER_RE.match(line)] if m]
+    if len(found) < _PAGE_SEQUENCE_MIN_LENGTH:
+        return lines
+    spine = _detect_page_number_lines([m.group(1) for _, m in found])
+    markers = {found[k][0]: found[k][1] for k in spine}
+    if not markers:
+        return lines
+    footers = Counter()
+    for i, m in markers.items():
+        group = _FOOTER_GROUPS_RE.match(lines[i][m.end():])
+        if group:
+            footers[re.sub(r'\s+', ' ', group.group()).strip()] += 1
+    footer = next((text for text, n in footers.most_common(1) if n * 2 >= len(markers)), None)
+
+    out = []
+    for i, line in enumerate(lines):
+        if i not in markers:
+            out.append(line)
+            continue
+        rest = line[markers[i].end():]
+        group = _FOOTER_GROUPS_RE.match(rest)
+        if footer and group and re.sub(r'\s+', ' ', group.group()).strip() == footer:
+            rest = rest[group.end():]
+        rest = rest.strip()
+        if not rest:
+            continue
+        # The paragraph before the marker, past the blank and space-only lines of the page break.
+        j = len(out) - 1
+        while j >= 0 and not out[j].strip():
+            j -= 1
+        prev = out[j] if j >= 0 else ''
+        if _is_body_text(prev) and not prev.rstrip().rstrip('*_').endswith(_SENTENCE_END):
+            del out[j + 1:]
+            out[j] = _join_text(out[j], rest)
+        else:
+            if out and out[-1].strip():
+                out.append('')
+            out.append(rest)
+    return out
+
+
 _CODE_FENCE_RE = re.compile(r'^(`{3,}|~{3,})')
 
 
@@ -1845,7 +1917,7 @@ def clean_calibre_markers(content, strip_page_numbers=False, detect_page_numbers
     # Clean [**text**] format to **text**
     content = re.sub(r'\[\*\*([^*]+)\*\*\]', r'**\1**', content)
 
-    lines = content.split('\n')
+    lines = _strip_page_markers(content.split('\n'))
 
     page_number_lines = set() if strip_page_numbers else _detect_page_number_lines(lines)
     code_lines = _fenced_code_line_indices(lines)
@@ -2754,6 +2826,54 @@ PARSERS = {
 }
 PARSED_DIR = "parsed"
 
+# The cover image a source EPUB declares, saved by convert.py and used by the
+# build when the request names no cover.
+SOURCE_COVER_STEM = "source_cover"
+_SOURCE_COVER_MAX_BYTES = 32 * 1024 * 1024
+_XML_ATTR_RE = re.compile(r'([\w:.-]+)\s*=\s*(["\'])(.*?)\2', re.S)
+
+
+def source_cover_path(temp_dir):
+    """<temp_dir>/source_cover.<ext> if convert.py saved one, else None."""
+    for ext in COVER_EXTENSIONS:
+        path = os.path.join(temp_dir, SOURCE_COVER_STEM + ext)
+        if os.path.isfile(path) and not os.path.islink(path):
+            return path
+    return None
+
+
+def _xml_tags(text, name):
+    return [{k.lower(): _html.unescape(v) for k, _, v in _XML_ATTR_RE.findall(tag)}
+            for tag in re.findall(rf'<(?:\w+:)?{name}\b[^>]*>', text)]
+
+
+def extract_epub_cover(epub_path, temp_dir):
+    """Save the cover image the EPUB's package file declares (EPUB 3 cover-image
+    property, or the EPUB 2 cover meta) as <temp_dir>/source_cover.<ext> and
+    return its path; None when the book declares none in a cover format.
+    Only that one member is read, and it is written under a fixed name."""
+    with zipfile.ZipFile(epub_path) as book:
+        rootfiles = _xml_tags(book.read('META-INF/container.xml').decode('utf-8', 'replace'), 'rootfile')
+        opf_name = next((r['full-path'] for r in rootfiles if r.get('full-path')), None)
+        if not opf_name:
+            return None
+        opf = book.read(opf_name).decode('utf-8', 'replace')
+        items = _xml_tags(opf, 'item')
+        cover_id = next((m.get('content') for m in _xml_tags(opf, 'meta') if m.get('name') == 'cover'), None)
+        item = next((i for i in items if 'cover-image' in i.get('properties', '').split()), None) or \
+            next((i for i in items if cover_id and i.get('id') == cover_id), None)
+        if not item or not item.get('href'):
+            return None
+        member = posixpath.normpath(posixpath.join(posixpath.dirname(opf_name),
+                                                   urllib.parse.unquote(item['href'])))
+        ext = os.path.splitext(member)[1].lower()
+        if ext not in COVER_EXTENSIONS or book.getinfo(member).file_size > _SOURCE_COVER_MAX_BYTES:
+            return None
+        data = book.read(member)
+    path = os.path.join(temp_dir, SOURCE_COVER_STEM + ext)
+    _write_atomically(path, data)
+    return path
+
 
 def normalize_target_lang(value):
     """Return a language tag such as zh, it, pt-BR or zh-TW (`_` read as `-`); raise ValueError otherwise."""
@@ -3260,6 +3380,12 @@ def main():
         create_config_file(temp_dir, input_file, args.ilang, target_lang, metadata,
                            conversion_method=conversion_method, parser=parser_name)
         _write_source_fingerprint(temp_dir, identity).close()
+        if file_ext == '.epub' and not source_cover_path(temp_dir):
+            try:
+                cover_found = extract_epub_cover(input_file, temp_dir)
+                print(f"Source cover saved: {cover_found}" if cover_found else "The EPUB declares no cover image")
+            except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+                print(f"Warning: could not read the EPUB's cover image: {e}")
         if args.request:
             store_request(temp_dir, args.request, request, read_from)
         succeeded = True

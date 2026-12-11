@@ -323,6 +323,14 @@ def status(temp_dir):
         "translation_needed": len(planned["translation_chunk_ids"]),
         "record_only_needed": len(planned["record_only_chunk_ids"]),
         "unchanged": len(planned["unchanged_chunk_ids"]),
+        "translation_chunk_ids": planned["translation_chunk_ids"],
+        # A sub-agent writes its meta file last, so an output without one was cut
+        # short, by a usage limit or a sleeping computer, and may be incomplete.
+        "unfinished_chunk_ids": [
+            entry["id"] for entry in entries
+            if os.path.isfile(os.path.join(temp_dir, chunk_file_name(entry["id"], 'output')))
+            and not os.path.isfile(os.path.join(temp_dir, chunk_file_name(entry["id"], 'meta')))
+        ],
     }
 
 

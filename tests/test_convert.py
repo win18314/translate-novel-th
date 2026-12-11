@@ -314,6 +314,95 @@ class CleanCalibreMarkersTests(unittest.TestCase):
         self.assertIn("Introduction text follows.", cleaned)
 
 
+class PageMarkerTests(unittest.TestCase):
+    """Running page markers of a book made from a PDF, as in `**Page 14** ** ** text`."""
+
+    def test_markers_and_their_footer_go_and_cut_paragraphs_are_mended(self):
+        content = "\n".join([
+            "The students nodded. It looked like whatever had",
+            " ",
+            "",
+            "**Page 14** **Some Site | example.com** possessed them was gone.",
+            "",
+            "Next paragraph.",
+            "",
+            "**Page 15** **Some Site | example.com**",
+            "",
+            "## Chapter 1",
+            "",
+            "She said “hello.”",
+            "",
+            "**Page 16** **Some Site | example.com** A new paragraph starts here.",
+            "",
+            "**Page 17** **Some Site | example.com**",
+        ])
+        cleaned = convert.clean_calibre_markers(content, detect_page_numbers=False)
+        self.assertNotIn("Page", cleaned)
+        self.assertNotIn("example.com", cleaned)
+        self.assertIn("It looked like whatever had possessed them was gone.\n\nNext paragraph.", cleaned)
+        self.assertIn("Next paragraph.\n\n## Chapter 1", cleaned)
+        self.assertIn("She said “hello.”\n\nA new paragraph starts here.", cleaned)
+
+    def test_japanese_text_is_joined_without_a_space(self):
+        content = "\n\n".join(["彼は振り返って"]
+                              + [f"**Page {n}** ** ** {'言った。' if n == 1 else '続き。'}" for n in range(1, 5)])
+        cleaned = convert.clean_calibre_markers(content, detect_page_numbers=False)
+        self.assertTrue(cleaned.startswith("彼は振り返って言った。\n\n続き。"))
+
+    def test_too_few_or_unordered_markers_stay(self):
+        few = "**Page 3** of the diary was torn.\n\nText.\n\n**Page 9** was blank.\n"
+        self.assertEqual(convert.clean_calibre_markers(few, detect_page_numbers=False), few)
+        shuffled = "\n\n".join(f"**Page {n}** said something." for n in (9, 2, 7, 1, 8, 3, 6))
+        self.assertIn("**Page 9**", convert.clean_calibre_markers(shuffled, detect_page_numbers=False))
+
+    def test_a_footer_not_on_most_markers_is_body_text(self):
+        content = "\n\n".join(f"**Page {n}** **Bold {n}** words." for n in range(1, 6))
+        cleaned = convert.clean_calibre_markers(content, detect_page_numbers=False)
+        self.assertIn("**Bold 1** words.", cleaned)
+        self.assertNotIn("Page", cleaned)
+
+
+class SourceCoverTests(unittest.TestCase):
+    """The cover image a source EPUB declares becomes <temp_dir>/source_cover.<ext>."""
+
+    def make_epub(self, path, opf_items, opf_meta=""):
+        with zipfile.ZipFile(path, "w") as book:
+            book.writestr("mimetype", "application/epub+zip")
+            book.writestr("META-INF/container.xml",
+                          '<container><rootfiles><rootfile full-path="OEBPS/content.opf" '
+                          'media-type="application/oebps-package+xml"/></rootfiles></container>')
+            book.writestr("OEBPS/content.opf", f"<package><metadata>{opf_meta}</metadata>"
+                                               f"<manifest>{opf_items}</manifest></package>")
+            book.writestr("OEBPS/images/cover%201.jpg", b"not-this")
+            book.writestr("OEBPS/images/cover 1.jpg", b"JPEGDATA")
+            book.writestr("OEBPS/images/front.png", b"PNGDATA")
+
+    def test_epub3_cover_image_property_and_epub2_meta(self):
+        cases = [
+            ('<item id="c" href="images/cover%201.jpg" media-type="image/jpeg" properties="cover-image"/>', "",
+             "source_cover.jpg", b"JPEGDATA"),
+            ("<item media-type='image/png' href='images/front.png' id='front'/>",
+             '<meta content="front" name="cover"/>', "source_cover.png", b"PNGDATA"),
+        ]
+        for items, meta, name, data in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                epub = os.path.join(tmp, "book.epub")
+                self.make_epub(epub, items, meta)
+                path = convert.extract_epub_cover(epub, tmp)
+                self.assertEqual(path, os.path.join(tmp, name))
+                self.assertEqual(Path(path).read_bytes(), data)
+                self.assertEqual(convert.source_cover_path(tmp), path)
+
+    def test_no_declared_cover_or_a_non_image_gives_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            epub = os.path.join(tmp, "book.epub")
+            self.make_epub(epub, '<item id="t" href="text.xhtml" properties="cover-image"/>')
+            self.assertIsNone(convert.extract_epub_cover(epub, tmp))
+            self.make_epub(epub, '<item id="c" href="images/front.png"/>')
+            self.assertIsNone(convert.extract_epub_cover(epub, tmp))
+            self.assertIsNone(convert.source_cover_path(tmp))
+
+
 class EmptyAnchorLineTests(unittest.TestCase):
     def test_drops_lines_holding_only_empty_anchors(self):
         content = "\n".join(

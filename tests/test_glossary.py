@@ -739,5 +739,52 @@ class ChunkNameValidationTests(unittest.TestCase):
             self.assertIn("unexpected file", result.stdout + result.stderr)
 
 
+class RenameTests(unittest.TestCase):
+    """glossary.py rename: one change of a Thai spelling, everywhere in a temp dir."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        files = {
+            "chunk0001.md": "Sara Swarner smiled.\n",
+            "chunk0002.md": "Sara left.\n",
+            "chunk0003.md": "Nobody here.\n",
+            "chunk0004.md": "Sara again.\n",
+            "output_chunk0001.md": "ซาระ สวาร์เนอร์ยิ้ม\n",
+            "output_chunk0002.md": "ฉันจากไป\n",
+            "output_chunk0003.md": "ไม่มีใคร\n",
+            "characters.md": "ซาระ สวาร์เนอร์: ฉัน\n",
+        }
+        for name, body in files.items():
+            Path(self.dir, name).write_text(body, encoding="utf-8")
+        data = make_glossary(("Sara Swarner", "ซาระ สวาร์เนอร์", "person"), ("Sara", "ซาระ", "person"))
+        Path(self.dir, "glossary.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def read(self, name):
+        return Path(self.dir, name).read_text(encoding="utf-8")
+
+    def test_replaces_longest_first_everywhere_and_lists_chunks_to_record(self):
+        renames = glossary.read_renames(StringIO(json.dumps({"renames": [
+            {"old": "ซาระ", "new": "สาละ"}, {"old": "ซาระ สวาร์เนอร์", "new": "สาละ สุวรรณา"}]})))
+        report = glossary.rename_everywhere(self.dir, renames)
+        self.assertEqual(self.read("output_chunk0001.md"), "สาละ สุวรรณายิ้ม\n")
+        self.assertEqual(self.read("characters.md"), "สาละ สุวรรณา: ฉัน\n")
+        targets = {t["source"]: t["target"] for t in glossary.load_glossary(os.path.join(self.dir, "glossary.json"))["terms"]}
+        self.assertEqual(targets, {"Sara Swarner": "สาละ สุวรรณา", "Sara": "สาละ"})
+        self.assertEqual(report["replaced"], {"characters.md": 1, "output_chunk0001.md": 1, "glossary.json": 2})
+        # chunk0002 uses the renamed term; chunk0004 has no translation yet; chunk0003 is untouched.
+        self.assertEqual(self.read("record_ids.txt"), "chunk0001\nchunk0002\n")
+
+    def test_bad_lists_are_refused_and_change_nothing(self):
+        for text in ('{"renames": []}', '[1]', '{"renames": [{"old": "ก", "new": "ก"}]}',
+                     '{"renames": [{"old": " ", "new": "ข"}]}', 'not json'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                glossary.read_renames(StringIO(text))
+        self.assertEqual(self.read("output_chunk0001.md"), "ซาระ สวาร์เนอร์ยิ้ม\n")
+
+
 if __name__ == '__main__':
     unittest.main()
