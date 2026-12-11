@@ -48,8 +48,8 @@ Determine the following from the user's message:
 - **novel_type**: `ln` (light novel, default) or `wn` (web novel). It decides how chapters are named in Thai. Infer it from the user's words or the source (Syosetu or Kakuyomu style episode headings mean `wn`).
 - **honorifics**: `keep` (default) or `localize`. See rule 9 of the translation prompt in `{baseDir}/scripts/translator_prompt.md`.
 - **concurrency**: number of parallel sub-agents per batch (default: `8`)
-- **translator_mode**: `standard` (default) or `quality`. It picks the model the translating sub-agents run on (Step 4): `standard` is Sonnet at medium effort, good literary Thai at about half the cost; `quality` is Opus at medium effort, for a volume the user cares most about. Set `quality` only when the user asks for the best translation or for Opus.
-- **review**: `off` (default) or `on`. With `on`, every chunk the checks of Step 4.5 flag goes to a reviewer sub-agent on Opus at high effort, which fixes it in place. With `off`, a flagged chunk is translated again or fixed by you. Set `on` only when the user asks for a review pass.
+- **translator_mode**: `standard` (default) or `quality`. It picks the model the translating sub-agents run on (Step 4): `standard` is Sonnet at medium effort, good literary Thai at about half the cost; `quality` is Opus at medium effort, for a volume the user cares most about. The user picks it with the question below, or by writing the word in the request, such as a slash command followed by quality and the file.
+- **review**: `off` (default) or `on`. With `on`, every chunk the checks of Step 4.5 flag goes to a reviewer sub-agent on Opus at high effort, which fixes it in place. With `off`, a flagged chunk is translated again or fixed by you. The user picks it with the question below.
 - **chunks_wanted**: the whole volume (default), or the part the user asked for, such as the prologue and the first chapter. A part is translated and built as a preview (Steps 3.8 and 7) and can be finished later in the same temp directory.
 - **temp_root**: optional directory in which to create the temp directory
 - **output_format**: `epub` (default), `pdf`, or `both`. Ask only if the user's words do not say; a request for a PDF alone means `pdf`.
@@ -71,6 +71,17 @@ Step 2: whether they have names or a glossary of their own (`user_terms`),
 whether this volume continues one translated before (`previous_volume`), and
 whether there is an official Thai edition to follow
 (`official_thai_edition`). An answer of none is fine; go on without them.
+
+In the same message, unless the request already says, ask which
+`translator_mode` and `review` to use: the user expects to choose them. If
+your runtime has a question tool that shows options, such as
+`AskUserQuestion` in Claude Code, ask these two with it:
+
+- Translator: `standard` (recommended: Sonnet, medium effort, about half the cost) or `quality` (Opus, medium effort, for a volume the user cares most about)
+- Review of flagged chunks: `off` (recommended: the scripts' checks only) or `on` (Opus at high effort fixes each chunk the checks flag)
+
+Otherwise list the options in your message. If the user does not answer
+them, use `standard` and `off`.
 
 This skill requires a runtime that can spawn sub-agents from it (Step 4). If yours cannot, tell the user that this skill needs a runtime that can launch sub-agents, and stop. Do not fall back to translating the chunks yourself in this context, one after another or otherwise: a whole book in one context drifts and gets truncated.
 
