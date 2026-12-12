@@ -11,7 +11,8 @@ review_chunk<NNNN>.md from reviewer_prompt.md instead, with the problems
 check_chunks.py finds in the chunk.
 
 Chunk ids come on standard input, one per line (<temp_dir>/batch_ids.txt).
-It prints JSON: the task files with the model and effort to spawn each with.
+It prints JSON: the task files with the model tier, the effort and the Claude
+model name to spawn each with.
 """
 
 import argparse
@@ -40,9 +41,12 @@ SETTINGS = {
     'translator_mode': {'standard': None, 'quality': None},
     'review': {'off': None, 'on': None},
 }
-# (model, effort) to spawn a sub-agent with, as runtimes such as Claude Code name them.
-TRANSLATOR = {'standard': ('sonnet', 'medium'), 'quality': ('opus', 'medium')}
-REVIEWER = ('opus', 'high')
+# (tier, effort) to spawn a sub-agent with. A tier is a runtime-neutral model
+# level: "mid" is the runtime's balanced model, "top" its strongest. Claude Code
+# names them with CLAUDE_MODEL; other runtimes map the tier to their own models.
+TRANSLATOR = {'standard': ('mid', 'medium'), 'quality': ('top', 'medium')}
+REVIEWER = ('top', 'high')
+CLAUDE_MODEL = {'mid': 'sonnet', 'top': 'opus'}
 _PLACEHOLDER = re.compile(r'\{([A-Z_]+)\}')
 _OPTIONAL = re.compile(r'^\[\[if ([A-Z_]+)\]\]\n(.*?)^\[\[end\]\]\n', re.M | re.S)
 
@@ -98,7 +102,7 @@ def prepare(temp_dir, chunk_ids, review=False):
         'CUSTOM_INSTRUCTIONS': _read_optional(os.path.join(temp_dir, 'custom_instructions.md')),
         'CHARACTER_SHEET': _read_optional(os.path.join(temp_dir, 'characters.md')) or '(none yet)',
     }
-    model, effort = REVIEWER if review else TRANSLATOR[settings['translator_mode']]
+    tier, effort = REVIEWER if review else TRANSLATOR[settings['translator_mode']]
     tasks = []
     for chunk_id in chunk_ids:
         source_name = chunk_file_name(chunk_id)
@@ -119,7 +123,8 @@ def prepare(temp_dir, chunk_ids, review=False):
         task_file = os.path.join(base, f"{'review' if review else 'task'}_{chunk_id}.md")
         with open(task_file, 'w', encoding='utf-8') as f:
             f.write(fill(template, values))
-        tasks.append({"chunk_id": chunk_id, "task_file": task_file, "model": model, "effort": effort})
+        tasks.append({"chunk_id": chunk_id, "task_file": task_file, "tier": tier, "effort": effort,
+                      "claude_model": CLAUDE_MODEL[tier]})
     return {"tasks": tasks,
             "spawn_prompt": "Read the file <task_file> and do exactly what it says."}
 

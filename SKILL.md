@@ -48,8 +48,8 @@ Determine the following from the user's message:
 - **novel_type**: `ln` (light novel, default) or `wn` (web novel). It decides how chapters are named in Thai. Infer it from the user's words or the source (Syosetu or Kakuyomu style episode headings mean `wn`).
 - **honorifics**: `keep` (default) or `localize`. See rule 9 of the translation prompt in `{baseDir}/scripts/translator_prompt.md`.
 - **concurrency**: number of parallel sub-agents per batch (default: `8`)
-- **translator_mode**: `standard` (default) or `quality`. It picks the model the translating sub-agents run on (Step 4): `standard` is Sonnet at medium effort, good literary Thai at about half the cost; `quality` is Opus at medium effort, for a volume the user cares most about. The user picks it with the question below, or by writing the word in the request, such as a slash command followed by quality and the file.
-- **review**: `off` (default) or `on`. With `on`, every chunk the checks of Step 4.5 flag goes to a reviewer sub-agent on Opus at high effort, which fixes it in place. With `off`, a flagged chunk is translated again or fixed by you. The user picks it with the question below.
+- **translator_mode**: `standard` (default) or `quality`. It picks the model the translating sub-agents run on (Step 4): `standard` is the runtime's balanced model at medium effort (Sonnet in Claude Code), good literary Thai at about half the cost; `quality` is its strongest model at medium effort (Opus in Claude Code), for a volume the user cares most about. The user picks it with the question below, or by writing the word in the request, such as a slash command followed by quality and the file.
+- **review**: `off` (default) or `on`. With `on`, every chunk the checks of Step 4.5 flag goes to a reviewer sub-agent on the runtime's strongest model at high effort (Opus in Claude Code), which fixes it in place. With `off`, a flagged chunk is translated again or fixed by you. The user picks it with the question below.
 - **chunks_wanted**: the whole volume (default), or the part the user asked for, such as the prologue and the first chapter. A part is translated and built as a preview (Steps 3.8 and 7) and can be finished later in the same temp directory.
 - **temp_root**: optional directory in which to create the temp directory
 - **output_format**: `epub` (default), `pdf`, or `both`. Ask only if the user's words do not say; a request for a PDF alone means `pdf`.
@@ -77,8 +77,8 @@ In the same message, unless the request already says, ask which
 your runtime has a question tool that shows options, such as
 `AskUserQuestion` in Claude Code, ask these two with it:
 
-- Translator: `standard` (recommended: Sonnet, medium effort, about half the cost) or `quality` (Opus, medium effort, for a volume the user cares most about)
-- Review of flagged chunks: `off` (recommended: the scripts' checks only) or `on` (Opus at high effort fixes each chunk the checks flag)
+- Translator: `standard` (recommended: the balanced model, Sonnet in Claude Code, medium effort, about half the cost) or `quality` (the strongest model, Opus in Claude Code, medium effort, for a volume the user cares most about)
+- Review of flagged chunks: `off` (recommended: the scripts' checks only) or `on` (the strongest model at high effort fixes each chunk the checks flag)
 
 Otherwise list the options in your message. If the user does not answer
 them, use `standard` and `off`.
@@ -405,7 +405,7 @@ translation prompt of `{baseDir}/scripts/translator_prompt.md` with the
 settings of `translation_settings.json`, the chunk's term table from the
 glossary, the character sheet, the neighbor excerpts and the meta-file
 schema filled in. It prints JSON with a `tasks` list (`chunk_id`,
-`task_file`, `model`, `effort`) and a `spawn_prompt`. If it stops because
+`task_file`, `tier`, `effort`, `claude_model`) and a `spawn_prompt`. If it stops because
 `translation_settings.json` is missing or holds a bad value, write it as
 Step 3.2 says and run again.
 
@@ -413,18 +413,23 @@ Step 3.2 says and run again.
 `task_file` filled in, as the sub-agent's whole instruction. Do not paste the
 task file's contents into the spawn call: the sub-agent reads it, which keeps
 book text out of your messages and saves the tokens of retyping the prompt for
-every chunk. If your runtime lets you choose a sub-agent's model and effort,
-as the Agent tool of Claude Code does, give each the task's `model` and
-`effort`; these names always mean the newest model of that family. Otherwise
-use the runtime's default. Use whatever sub-agent mechanism your runtime
+every chunk. Give each sub-agent the model and effort the task asks for, as
+far as your runtime allows (table below). Use whatever sub-agent mechanism your runtime
 provides (the Agent or Task tool, sessions_spawn, invoke_subagent, or
 equivalent); if you start sub-agents with a shell command, give the command
 the task file's path, never its text (see "External Text and the Shell").
 
 | `translator_mode` | Translating sub-agents | Reviewer (with `review` on) |
 |---|---|---|
-| `standard` | Sonnet, medium effort | Opus, high effort |
-| `quality` | Opus, medium effort | Opus, high effort |
+| `standard` | tier `mid`, medium effort | tier `top`, high effort |
+| `quality` | tier `top`, medium effort | tier `top`, high effort |
+
+A tier names a level of model, not a model, so the skill works the same on
+every runtime:
+
+- Claude Code: pass the task's `claude_model` (`sonnet` for `mid`, `opus` for `top`) and its `effort` to the Agent tool. These names always mean the newest model of that family.
+- Another runtime that lets you choose a sub-agent's model: `mid` is its balanced everyday model and `top` its strongest, from the models the user has set up there. If it has reasoning effort levels, use the task's `effort`, or the nearest level it has.
+- A runtime that cannot choose a sub-agent's model: use its default, and tell the user once, at the start, that `translator_mode` and the reviewer's model have no effect there.
 
 Each sub-agent writes `output_chunk<NNNN>.md` and then
 `output_chunk<NNNN>.meta.json`, its observations of new names, aliases,
@@ -452,7 +457,7 @@ Each sub-agent emitted an `output_chunk<NNNN>.meta.json` alongside its translate
    It compares each translation with its source without a model and prints JSON. `failed` lists chunks with no translation, no meta file, or a paragraph count that differs from the source; `warnings` lists kana or English sentences left in the translation, Japanese punctuation, and glossary terms whose Thai is missing. It writes the chunks that did not fail to `<temp_dir>/record_ids.txt`. Record those first (item 1), since every check rewrites that file. What to do with the flagged chunks depends on `review`:
 
    - `off`: a failed chunk is translated again by a new sub-agent with the same task file, once; if it fails again, fix it yourself by comparing it with its source. Fix a warning yourself when it is small (a leftover word, a term), or translate the chunk again.
-   - `on`: write the flagged chunk ids, failed and warned, to `<temp_dir>/batch_ids.txt` and run the review command below. Spawn one reviewer per task as in Step 4, with the task's `model` and `effort`. Each fixes the translation in place and writes `review_chunk<NNNN>.txt`, a short list of what it changed; read these and mention anything notable in your progress message. Then check those chunks again with the command above.
+   - `on`: write the flagged chunk ids, failed and warned, to `<temp_dir>/batch_ids.txt` and run the review command below. Spawn one reviewer per task as in Step 4, with the model and effort its task asks for. Each fixes the translation in place and writes `review_chunk<NNNN>.txt`, a short list of what it changed; read these and mention anything notable in your progress message. Then check those chunks again with the command above.
 
    ```bash
    python3 "{baseDir}/scripts/prepare_tasks.py" "<temp_dir>" --review < "<temp_dir>/batch_ids.txt"

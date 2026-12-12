@@ -40,7 +40,7 @@ class PrepareTasksTests(unittest.TestCase):
         self.write("characters.md", "ไท: ผม, ครับ")
         result = prepare_tasks.prepare(str(self.dir), ["chunk0001"])
         task = result["tasks"][0]
-        self.assertEqual((task["model"], task["effort"]), ("sonnet", "medium"))
+        self.assertEqual((task["tier"], task["effort"], task["claude_model"]), ("mid", "medium", "sonnet"))
         base = os.path.abspath(self.dir)
         self.assertEqual(task["task_file"], os.path.join(base, "task_chunk0001.md"))
         text = Path(task["task_file"]).read_text(encoding="utf-8")
@@ -62,7 +62,7 @@ class PrepareTasksTests(unittest.TestCase):
                                                                  source_lang="en", novel_type="wn")))
         self.write("custom_instructions.md", "Keep the {NEIGHBOR_CONTEXT} joke.")
         task = prepare_tasks.prepare(str(self.dir), ["chunk0002"])["tasks"][0]
-        self.assertEqual((task["model"], task["effort"]), ("opus", "medium"))
+        self.assertEqual((task["tier"], task["effort"], task["claude_model"]), ("top", "medium", "opus"))
         text = self.read("task_chunk0002.md")
         self.assertIn("part of a web novel from English", text)
         self.assertIn("Keep the {NEIGHBOR_CONTEXT} joke.", text)
@@ -78,7 +78,7 @@ class PrepareTasksTests(unittest.TestCase):
     def test_review_tasks_carry_the_problems_found(self):
         self.write("output_chunk0001.md", "ไทวิ่ง\n")
         task = prepare_tasks.prepare(str(self.dir), ["chunk0001"], review=True)["tasks"][0]
-        self.assertEqual((task["model"], task["effort"]), ("opus", "high"))
+        self.assertEqual((task["tier"], task["effort"], task["claude_model"]), ("top", "high", "opus"))
         text = self.read("review_chunk0001.md")
         self.assertIn("- no meta file", text)
         self.assertIn("- paragraphs: source 2, translation 1", text)
