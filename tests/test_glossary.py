@@ -778,6 +778,14 @@ class RenameTests(unittest.TestCase):
         # chunk0002 uses the renamed term; chunk0004 has no translation yet; chunk0003 is untouched.
         self.assertEqual(self.read("record_ids.txt"), "chunk0001\nchunk0002\n")
 
+    def test_replaces_in_optional_context_md_when_present(self):
+        Path(self.dir, "context.md").write_text("เล่ม 1: ซาระ สวาร์เนอร์ออกเดินทางกับซาระ\n", encoding="utf-8")
+        renames = glossary.read_renames(StringIO(json.dumps({"renames": [
+            {"old": "ซาระ", "new": "สาละ"}, {"old": "ซาระ สวาร์เนอร์", "new": "สาละ สุวรรณา"}]})))
+        report = glossary.rename_everywhere(self.dir, renames)
+        self.assertEqual(self.read("context.md"), "เล่ม 1: สาละ สุวรรณาออกเดินทางกับสาละ\n")
+        self.assertEqual(report["replaced"]["context.md"], 2)
+
     def test_bad_lists_are_refused_and_change_nothing(self):
         for text in ('{"renames": []}', '[1]', '{"renames": [{"old": "ก", "new": "ก"}]}',
                      '{"renames": [{"old": " ", "new": "ข"}]}', 'not json'):

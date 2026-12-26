@@ -101,6 +101,7 @@ def prepare(temp_dir, chunk_ids, review=False):
         'HONORIFICS': settings['honorifics'],
         'CUSTOM_INSTRUCTIONS': _read_optional(os.path.join(temp_dir, 'custom_instructions.md')),
         'CHARACTER_SHEET': _read_optional(os.path.join(temp_dir, 'characters.md')) or '(none yet)',
+        'SERIES_CONTEXT': _read_optional(os.path.join(temp_dir, 'context.md')),
     }
     tier, effort = REVIEWER if review else TRANSLATOR[settings['translator_mode']]
     tasks = []

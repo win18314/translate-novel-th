@@ -52,7 +52,8 @@ class PrepareTasksTests(unittest.TestCase):
         self.assertIn("at most 200 characters", text)
         self.assertNotIn("[[", text)
         self.assertNotIn("16. The user's instructions", text)
-        for placeholder in ("{SOURCE_LANGUAGE}", "{NOVEL_TYPE}", "{CHARACTER_SHEET}", "{CHUNK_FILE}"):
+        self.assertNotIn("Series context", text)
+        for placeholder in ("{SOURCE_LANGUAGE}", "{NOVEL_TYPE}", "{CHARACTER_SHEET}", "{SERIES_CONTEXT}", "{CHUNK_FILE}"):
             self.assertNotIn(placeholder, text)
         self.assertTrue(text.startswith(f"Translate the file `{os.path.join(base, 'chunk0001.md')}`"))
         self.assertIn("<task_file>", result["spawn_prompt"])
@@ -61,11 +62,14 @@ class PrepareTasksTests(unittest.TestCase):
         self.write("translation_settings.json", json.dumps(dict(SETTINGS, translator_mode="quality",
                                                                  source_lang="en", novel_type="wn")))
         self.write("custom_instructions.md", "Keep the {NEIGHBOR_CONTEXT} joke.")
+        self.write("context.md", "เล่ม 1: ไทช่วยเมืองหลวงไว้และคง {TERM_TABLE} ไว้เหมือนเดิม")
         task = prepare_tasks.prepare(str(self.dir), ["chunk0002"])["tasks"][0]
         self.assertEqual((task["tier"], task["effort"], task["claude_model"]), ("top", "medium", "opus"))
         text = self.read("task_chunk0002.md")
         self.assertIn("part of a web novel from English", text)
         self.assertIn("Keep the {NEIGHBOR_CONTEXT} joke.", text)
+        self.assertIn("Series context (read-only:", text)
+        self.assertIn("เล่ม 1: ไทช่วยเมืองหลวงไว้และคง {TERM_TABLE} ไว้เหมือนเดิม", text)
         self.assertNotIn("17. Terms", text)
         self.assertIn("(none yet)", text)
         self.assertIn("Previous chunk excerpt", text)
@@ -77,12 +81,16 @@ class PrepareTasksTests(unittest.TestCase):
 
     def test_review_tasks_carry_the_problems_found(self):
         self.write("output_chunk0001.md", "ไทวิ่ง\n")
+        self.write("context.md", "เล่ม 1: ไทเป็นอัศวินฝึกหัด")
         task = prepare_tasks.prepare(str(self.dir), ["chunk0001"], review=True)["tasks"][0]
         self.assertEqual((task["tier"], task["effort"], task["claude_model"]), ("top", "high", "opus"))
         text = self.read("review_chunk0001.md")
         self.assertIn("- no meta file", text)
         self.assertIn("- paragraphs: source 2, translation 1", text)
         self.assertIn("review_chunk0001.txt", text)
+        self.assertIn("Series context (read-only):", text)
+        self.assertIn("เล่ม 1: ไทเป็นอัศวินฝึกหัด", text)
+        self.assertNotIn("[[", text)
 
     def test_bad_or_missing_settings_are_refused(self):
         (self.dir / "translation_settings.json").unlink()
