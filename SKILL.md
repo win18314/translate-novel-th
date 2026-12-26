@@ -56,7 +56,7 @@ Determine the following from the user's message:
 - **cover**: optional cover image for the EPUB's cover (JPEG, PNG, WebP or GIF), the thumbnail a reader app shows. Without one, a source EPUB's own cover image is used: Step 2 saves the image the EPUB declares as its cover to `<temp_dir>/source_cover.jpg` (or the image's own extension), and the build takes it. Ask for a cover only for a PDF or Markdown source, or when the EPUB declares none.
 - **export_name**: optional filename stem for the finished EPUB and PDF
 - **user_terms**: names and terms the user already uses, given in chat or as a file in any layout (a list, a table, a CSV, a previous volume's `glossary.json`)
-- **previous_volume**: the temp directory or the `glossary.json` and `characters.md` of an earlier volume of the same series, when this volume continues one
+- **previous_volume**: the temp directory or the `glossary.json`, `characters.md`, and optional `context.md` of an earlier volume of the same series, when this volume continues one
 - **official_thai_edition**: whether the series has an official Thai edition whose spellings the user wants followed, and where to see them
 - **confirm_glossary**: `yes` (default) or `no`. With `yes`, Step 3.7 shows the glossary and character sheet and waits for the user's approval before anything is translated. Set `no` only when the user says not to ask.
 - **custom_instructions**: anything else the user wants, such as a house style
@@ -225,10 +225,10 @@ If `<temp_dir>/glossary.json` already exists from an earlier run on this volume,
 Otherwise:
 
 0. **Start from what the user gave.** If `previous_volume` was given, copy its
-   `glossary.json` and `characters.md` into the temp dir with your file tools
-   first; the steps below then only add this volume's new terms to that
-   glossary and new characters to that sheet, and change nothing already in
-   them. Read `user_terms` with your file tools if it is a file, in whatever
+   `glossary.json`, `characters.md`, and (if present) `context.md` into the temp
+   dir with your file tools first; the steps below then only add this volume's
+   new terms to that glossary and new characters to that sheet, and change
+   nothing already in them. Read `user_terms` with your file tools if it is a file, in whatever
    layout it has. The user's terms are settled: put each in the glossary with
    their Thai exactly as given and `confidence` `high`, and when they gave only
    a Thai name, find its source form in the chunks. Spellings of an
@@ -308,6 +308,31 @@ a change applies to chunks translated after it. If the user changes how a
 character speaks after chunks are done, those chunks need re-translating (see
 Step 9).
 
+### 3.6.5. Optional Series Context (multi-volume continuity)
+
+For a multi-volume series, sub-agents benefit from knowing the world setting
+and what happened in earlier volumes without inflating the glossary. This file
+is optional: skip it for a standalone volume unless the user provides
+background notes or asks to track series context.
+
+- If `<temp_dir>/context.md` already exists from an earlier run or was copied
+  from `previous_volume`, keep it intact so sub-agents see the setting and
+  earlier volume summaries. Do not add the current volume's summary until
+  Step 8 (after translation), so earlier chunks are not biased by later twists.
+- Otherwise, when translating volume 1 of a series the user plans to continue
+  (or when the user supplies background notes), write a short `<temp_dir>/context.md`
+  with your file-writing tool covering only the world setting, genre tone, and
+  key premise (around 5 to 10 lines).
+- Keep character pronouns, particles, and speech styles in `characters.md`
+  only, and keep canonical names and terms in `glossary.json` only: do not
+  duplicate them in `context.md`, so there is one source of truth for each.
+- Keep `context.md` compact (about 5 to 10 lines per previous volume) because
+  it is injected into every chunk's prompt. If a long series makes `context.md`
+  grow large and you believe it should be trimmed or split into extra files,
+  ask the user first before creating additional files.
+- Like `characters.md`, the run-state planner does not track `context.md`: an
+  edit applies to chunks translated after it.
+
 ### 3.7. Confirm Names and Voices With the User
 
 Skip this step when `confirm_glossary` is `no`, or when chunks of this temp
@@ -325,14 +350,16 @@ Show the user, in one message:
    character, say how many others there are, and give the path of
    `glossary.json` for the full list.
 2. The character sheet, `characters.md`, as it is.
-3. Which names you are unsure of and why, such as a kanji name whose reading
+3. The series context, `context.md`, if present.
+4. Which names you are unsure of and why, such as a kanji name whose reading
    you could not find.
 
 Then ask the user to approve the list or tell you what to change, and wait
-for the answer. Write each change into `glossary.json` or `characters.md` with
-your file tools; when a change renames a term, change it in both files. Show
-the changed lines and ask again, until the user approves. Then run the
-frequency count of Step 3.5 again if terms were added or removed, and go on.
+for the answer. Write each change into `glossary.json`, `characters.md`, or
+`context.md` with your file tools; when a change renames a term, change it in
+each file where it appears. Show the changed lines and ask again, until the
+user approves. Then run the frequency count of Step 3.5 again if terms were
+added or removed, and go on.
 
 ### 3.8. Plan Selective Re-translation
 
@@ -403,8 +430,8 @@ python3 "{baseDir}/scripts/prepare_tasks.py" "<temp_dir>" < "<temp_dir>/batch_id
 It writes `<temp_dir>/task_chunk<NNNN>.md` for each chunk: the whole
 translation prompt of `{baseDir}/scripts/translator_prompt.md` with the
 settings of `translation_settings.json`, the chunk's term table from the
-glossary, the character sheet, the neighbor excerpts and the meta-file
-schema filled in. It prints JSON with a `tasks` list (`chunk_id`,
+glossary, the character sheet, the optional series context (`context.md`), the
+neighbor excerpts and the meta-file schema filled in. It prints JSON with a `tasks` list (`chunk_id`,
 `task_file`, `tier`, `effort`, `claude_model`) and a `spawn_prompt`. If it stops because
 `translation_settings.json` is missing or holds a bad value, write it as
 Step 3.2 says and run again.
@@ -704,6 +731,13 @@ printed (Step 8) instead of running the whole build again.
 
 ### 8. Report Results
 
+When `<temp_dir>/context.md` exists (or when the user plans to translate later
+volumes of the same series and wants series context), append a concise summary
+of the finished volume (about 5 to 10 lines covering major events, character
+relationship shifts, and unresolved threads) to `<temp_dir>/context.md` with
+your file-editing tool. Skip this for a preview build or a standalone volume
+without `context.md`.
+
 Tell the user:
 
 - Where the EPUB or PDF is (the export-name copy and `book.epub` or `book.pdf`) and its size
@@ -711,12 +745,13 @@ Tell the user:
 - The Thai title
 - Names you were unsure of (glossary terms with `confidence` `low`), so they can check them
 - Any format listed as SKIPPED or FAILED, with the reason the build printed
-- That the glossary (`glossary.json`) and character sheet (`characters.md`) in the temp directory can be reused for the next volume of the same series, and that the intermediate files are kept so passages can still be fixed (Step 9)
+- That the glossary (`glossary.json`), character sheet (`characters.md`), and optional series context (`context.md`) in the temp directory can be reused for the next volume of the same series, and that the intermediate files are kept so passages can still be fixed (Step 9)
 
 For the next volume of a series, give the previous volume's temp directory
-or files as `previous_volume` (Step 1): Step 3.5 copies its `glossary.json`
-and `characters.md`, Steps 3.5 and 3.6 add only the new volume's names, and
-the new volume uses the same names and voices.
+or files as `previous_volume` (Step 1): Step 3.5 copies its `glossary.json`,
+`characters.md`, and `context.md` (if present), Steps 3.5 and 3.6 add only the
+new volume's names, and the new volume uses the same names, voices, and prior
+volume context.
 
 Do not run `--cleanup` as part of this report. Offer it only after the user
 says they expect no more edits, and before running it, say what it deletes
@@ -747,8 +782,8 @@ python3 "{baseDir}/scripts/glossary.py" rename "<temp_dir>" < "<temp_dir>/rename
 ```
 
 It replaces each old spelling with the new one in the glossary's Thai,
-`characters.md` and every translated chunk, longest first, so a full name is
-replaced before a part of it. It reports how many replacements each file
+`characters.md`, `context.md` (if present), and every translated chunk, longest
+first, so a full name is replaced before a part of it. It reports how many replacements each file
 got, and writes the chunks to record again to `<temp_dir>/record_ids.txt`;
 record them with the `record` command below. Thai has no spaces between
 words, so a short old spelling can also hit other words: give full names

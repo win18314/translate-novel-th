@@ -15,6 +15,12 @@ Steps:
 Character sheet (read-only):
 
 {CHARACTER_SHEET}
+[[if SERIES_CONTEXT]]
+
+Series context (read-only):
+
+{SERIES_CONTEXT}
+[[end]]
 [[if TERM_TABLE]]
 
 Terms (use the Thai in the last column exactly):

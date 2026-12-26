@@ -53,6 +53,12 @@ Thai style
 Character sheet (read-only: for names, pronouns and voices; do not copy it into the output):
 
 {CHARACTER_SHEET}
+[[if SERIES_CONTEXT]]
+
+Series context (read-only: world setting, background and summaries of earlier volumes; do not translate or copy it into the output):
+
+{SERIES_CONTEXT}
+[[end]]
 [[if NEIGHBOR_CONTEXT]]
 
 Neighbor context (read-only: do not translate it or copy it into the output; use it only to tell who is speaking and who a pronoun or name refers to across the chunk boundary):

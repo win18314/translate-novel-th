@@ -574,9 +574,10 @@ def _write_text(path, text):
 
 
 def rename_everywhere(temp_dir, renames):
-    """Replace Thai spellings in the glossary targets, characters.md and every
-    output chunk of temp_dir. Thai has no spaces between words, so a short old
-    spelling can also hit other words: the report counts every replacement.
+    """Replace Thai spellings in the glossary targets, characters.md, optional
+    context.md and every output chunk of temp_dir. Thai has no spaces between
+    words, so a short old spelling can also hit other words: the report counts
+    every replacement.
 
     Writes the chunks to record again (their translation changed, or a term
     they use did) to record_ids.txt. The glossary is saved first, after its
@@ -590,7 +591,7 @@ def rename_everywhere(temp_dir, renames):
             term['target'] = target
             changed_terms.append(term)
     texts = {}
-    for name in ['characters.md'] + list_chunk_files(temp_dir, 'output'):
+    for name in ['characters.md', 'context.md'] + list_chunk_files(temp_dir, 'output'):
         path = os.path.join(temp_dir, name)
         if not os.path.isfile(path):
             continue
